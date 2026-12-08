@@ -898,7 +898,11 @@
         <div class="session-footer">
           <span class="session-footer-label">${esc(tr("sessionFooterLabel"))}</span>
           <span class="sep-dot">·</span>
-          <span>${t.sessions.map((s) => `${esc(agentDisplayName(s.agent))}${s.timestamp ? ` (${esc(formatShortTime(s.timestamp))})` : ""}${s.session_id ? ` <span class="mono">${esc(s.session_id.slice(0, 8))}</span>` : ""}`).join(" · ")}</span>
+          <span>${t.sessions.map((s) => {
+            const ids = [s.session_id, s.turn_id].filter(Boolean);
+            const ref = [s.session_id?.slice(0, 8), s.turn_id?.slice(-8)].filter(Boolean).join(" / ");
+            return `${esc(agentDisplayName(s.agent))}${s.timestamp ? ` (${esc(formatShortTime(s.timestamp))})` : ""} <span class="mono" title="${esc(ids.join(" / "))}">${esc(ref)}</span>`;
+          }).join(" · ")}</span>
         </div>` : ""}
 
       <details class="git-footer">

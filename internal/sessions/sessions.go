@@ -35,6 +35,7 @@ type Check struct {
 type Episode struct {
 	Agent          string   `json:"agent"` // "codex" | "claude" | "antigravity"
 	SessionID      string   `json:"session_id"`
+	TurnID         string   `json:"turn_id,omitempty"`
 	SessionPath    string   `json:"session_path,omitempty"`
 	RepoRoot       string   `json:"repo_root,omitempty"`
 	Cwd            string   `json:"cwd,omitempty"`
@@ -204,8 +205,12 @@ func Inspect(ctx context.Context, repoRoot string, opts Options) (Diagnostics, e
 	}
 
 	home, _ := os.UserHomeDir()
-	if opts.CodexDir == "" && home != "" {
-		opts.CodexDir = filepath.Join(home, ".codex", "sessions")
+	if opts.CodexDir == "" {
+		if root := os.Getenv("CODEX_HOME"); root != "" {
+			opts.CodexDir = filepath.Join(root, "sessions")
+		} else if home != "" {
+			opts.CodexDir = filepath.Join(home, ".codex", "sessions")
+		}
 	}
 	if opts.ClaudeDir == "" && home != "" {
 		opts.ClaudeDir = filepath.Join(home, ".claude", "projects")
@@ -381,29 +386,40 @@ func recentFiles(root string, match func(path string, d fs.DirEntry) bool, cutof
 	return list
 }
 
-func scanJSONL(path string, maxBytes int, fn func(line []byte) bool) {
+func scanJSONL(ctx context.Context, path string, fn func(line []byte) bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	reader := bufio.NewReaderSize(f, 64*1024)
-	total := 0
-	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			total += len(line)
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) > 0 && !fn(trimmed) {
-				return
-			}
+	info, err := f.Stat()
+	if err != nil {
+		return
+	}
+	// Freeze the length of a live transcript. Skip oversized individual events
+	// (usually media), but keep reading the later edits, checks and final reply.
+	reader := bufio.NewReaderSize(io.LimitReader(f, info.Size()), 64*1024)
+	var line []byte
+	skipping := false
+	for ctx.Err() == nil {
+		part, err := reader.ReadSlice('\n')
+		if len(line)+len(part) > 8<<20 {
+			skipping = true
 		}
-		if err == io.EOF || (maxBytes > 0 && total >= maxBytes) {
+		if !skipping {
+			line = append(line, part...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if row := bytes.TrimSpace(line); !skipping && len(row) > 0 && !fn(row) {
 			return
 		}
 		if err != nil {
 			return
 		}
+		line = line[:0]
+		skipping = false
 	}
 }
 
@@ -417,6 +433,7 @@ var (
 		regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|PASSWD)["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)`),
 	}
 	commitHashRe   = regexp.MustCompile(`(?m)(?:\[[\w./-]+\s+([0-9a-f]{7,40})\]|\bcommit\s+([0-9a-f]{7,40})\b)`)
+	gitCommitCmdRe = regexp.MustCompile(`^git\s+commit(?:\s|$)`)
 	patchFileRe    = regexp.MustCompile(`(?m)^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$`)
 	shellWriteRe   = regexp.MustCompile(`(?m)(?:(?:cat|tee|cp)\s+(?:-[a-zA-Z]+\s+)*>\s*['"]?([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)['"]?|Path\(\s*['"]([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)['"]\s*\)|open\(\s*['"]([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)['"]\s*,\s*['"][wa])`)
 	execCmdRe      = regexp.MustCompile(`exec_command\(\{[^}]*cmd:\s*` + "`" + `([\s\S]*?)` + "`")
@@ -464,10 +481,6 @@ func isTrivialAck(s string) bool {
 			return true
 		}
 	}
-	// Very short single-line commands like "开 config-s3 PR" or "继续做" (< 10 runes with no real requirement detail)
-	if !strings.Contains(t, "\n") && len([]rune(t)) <= 8 {
-		return true
-	}
 	return false
 }
 
@@ -490,6 +503,20 @@ func pickBestPrompt(prompts []string) string {
 
 func cleanPrompt(s string, maxRunes int) string {
 	s = stripHarnessNoise(s)
+	if payload, ok := strings.CutPrefix(s, "<send_user_message_question_reply>"); ok {
+		payload, _, _ = strings.Cut(payload, "</send_user_message_question_reply>")
+		var replies []struct{ Question, Answer string }
+		if json.Unmarshal([]byte(payload), &replies) != nil {
+			return ""
+		}
+		var answers []string
+		for _, reply := range replies {
+			if reply.Answer != "" {
+				answers = append(answers, strings.TrimSpace(reply.Question+" "+reply.Answer))
+			}
+		}
+		s = strings.Join(answers, "\n")
+	}
 	s = strings.TrimSpace(Redact(s))
 	s = mdFileLinkRe.ReplaceAllString(s, "$1")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
@@ -569,21 +596,20 @@ func isBoilerplatePrompt(s string) bool {
 	return false
 }
 
+var verificationCommands = []string{
+	"go test", "go vet", "go build",
+	"npm test", "npm run test", "npm run build", "npm run lint", "npm run typecheck", "npm run check",
+	"pnpm test", "pnpm build", "pnpm lint", "yarn test", "yarn build",
+	"vitest", "jest", "playwright", "pytest", "unittest",
+	"cargo test", "cargo check", "cargo clippy",
+	"swift test", "swift build", "xcodebuild", "xcodegen",
+	"task release-check", "task bubbles-ui-check", "task deploy-verify", "task test",
+	"make test", "make check", "rspec", "phpunit", "mvn test", "gradle test",
+}
+
 func isVerificationCommand(cmd string) bool {
 	c := strings.ToLower(strings.TrimSpace(cmd))
-	if c == "" {
-		return false
-	}
-	for _, kw := range []string{
-		"go test", "go vet", "go build",
-		"npm test", "npm run test", "npm run build", "npm run lint", "npm run typecheck", "npm run check",
-		"pnpm test", "pnpm build", "pnpm lint", "yarn test", "yarn build",
-		"vitest", "jest", "playwright", "pytest", "unittest",
-		"cargo test", "cargo check", "cargo clippy",
-		"swift test", "swift build", "xcodebuild", "xcodegen",
-		"task release-check", "task bubbles-ui-check", "task deploy-verify", "task test",
-		"make test", "make check", "rspec", "phpunit", "mvn test", "gradle test",
-	} {
+	for _, kw := range verificationCommands {
 		if strings.Contains(c, kw) {
 			return true
 		}
@@ -687,38 +713,19 @@ func inferCheckStatus(out string, explicitErr bool) string {
 	return "passed"
 }
 
-func checkFamily(cmd string) string {
-	low := strings.ToLower(strings.TrimSpace(cmd))
-	for _, key := range []string{
-		"go test", "go vet", "go build", "npm test", "npm run build", "npm run lint", "npm run typecheck",
-		"pnpm test", "yarn test", "vitest", "jest", "playwright", "pytest",
-		"cargo test", "cargo check", "swift test", "swiftc", "xcodebuild", "task bubbles-ui-check", "task release-check",
-	} {
-		if strings.Contains(low, key) {
-			return key
-		}
-	}
-	return low
-}
-
 func dedupeChecks(checks []Check, maxKeep int) []Check {
-	if len(checks) == 0 {
-		return nil
-	}
-	idxByKey := map[string]int{}
-	out := make([]Check, 0, len(checks))
-	for _, ck := range checks {
-		k := checkFamily(ck.Command)
-		if idx, ok := idxByKey[k]; ok {
-			out[idx] = ck
-			continue
+	seen := map[string]bool{}
+	var out []Check
+	for _, ck := range slices.Backward(checks) {
+		if !seen[ck.Command] {
+			seen[ck.Command] = true
+			out = append(out, ck)
+			if len(out) == maxKeep {
+				break
+			}
 		}
-		idxByKey[k] = len(out)
-		out = append(out, ck)
 	}
-	if maxKeep > 0 && len(out) > maxKeep {
-		out = out[len(out)-maxKeep:]
-	}
+	slices.Reverse(out)
 	return out
 }
 
@@ -763,16 +770,19 @@ func collectCodex(ctx context.Context, root string, m repoMatcher, cutoff time.T
 		if ctx.Err() != nil || len(out) >= maxMatched {
 			break
 		}
-		ep, ok := parseCodexSession(fe.path, m)
-		if ok {
-			out = append(out, ep)
+		turns := parseCodexSession(ctx, fe.path, m)
+		// Each transcript is chronological. Apply the cap from its newest end.
+		remaining := maxMatched - len(out)
+		if len(turns) > remaining {
+			turns = turns[len(turns)-remaining:]
 		}
+		out = append(out, turns...)
 	}
 	st.Matched = len(out)
 	return out, st
 }
 
-func parseCodexSession(path string, m repoMatcher) (Episode, bool) {
+func parseCodexSession(ctx context.Context, path string, m repoMatcher) []Episode {
 	ep := Episode{Agent: "codex", SessionPath: path}
 	matchedRoot := ""
 	pendingCmds := map[string]string{}
@@ -783,7 +793,40 @@ func parseCodexSession(path string, m repoMatcher) (Episode, bool) {
 	turnHadEdit := false
 	lineIdx := 0
 
-	scanJSONL(path, 8<<20, func(line []byte) bool {
+	var turns []Episode
+	var nativeChecks, legacyChecks []Check
+	hasCommandEvents := false
+	finishTurn := func() {
+		if hasCommandEvents {
+			ep.Checks = append(ep.Checks, nativeChecks...)
+		} else {
+			ep.Checks = append(ep.Checks, legacyChecks...)
+		}
+		ep.Prompt = pickBestPrompt(prompts)
+		rawSummary := editSummary
+		if rawSummary == "" {
+			rawSummary = finalAnswer
+		}
+		if rawSummary == "" {
+			rawSummary = lastAssistant
+		}
+		ep.Summary, ep.SummaryBullets = cleanSummary(rawSummary)
+		for _, h := range extractCommitHashes(rawSummary) {
+			ep.Commits = addUnique(ep.Commits, h)
+		}
+		ep.Checks = dedupeChecks(ep.Checks, 6)
+		if matchedRoot != "" && (ep.Prompt != "" || ep.Summary != "" || len(ep.Checks) > 0 || len(ep.Files) > 0) {
+			turns = append(turns, ep)
+		}
+		ep = Episode{Agent: ep.Agent, SessionID: ep.SessionID, SessionPath: path, RepoRoot: ep.RepoRoot, Cwd: ep.Cwd, Branch: ep.Branch}
+		prompts = nil
+		editSummary, finalAnswer, lastAssistant = "", "", ""
+		turnHadEdit = false
+		hasCommandEvents = false
+		nativeChecks, legacyChecks = nil, nil
+		clear(pendingCmds)
+	}
+	scanJSONL(ctx, path, func(line []byte) bool {
 		lineIdx++
 		var row struct {
 			Type      string          `json:"type"`
@@ -827,21 +870,47 @@ func parseCodexSession(path string, m repoMatcher) (Episode, bool) {
 			}
 			return true
 		}
-		if row.Timestamp != "" {
-			ep.EndedAt = row.Timestamp
-		}
-
 		switch row.Type {
 		case "event_msg":
 			var ev struct {
-				Type             string `json:"type"`
-				Message          string `json:"message"`
-				LastAgentMessage string `json:"last_agent_message"`
+				Type             string             `json:"type"`
+				TurnID           string             `json:"turn_id"`
+				Message          string             `json:"message"`
+				LastAgentMessage string             `json:"last_agent_message"`
+				Item             codexCompletedItem `json:"item"`
 			}
 			if json.Unmarshal(row.Payload, &ev) != nil {
 				return true
 			}
 			switch ev.Type {
+			case "task_started":
+				finishTurn()
+				ep.TurnID = ev.TurnID
+				ep.StartedAt = row.Timestamp
+			case "item_completed":
+				switch ev.Item.Type {
+				case "CommandExecution":
+					hasCommandEvents = true
+					cmd := codexCommandLine(ev.Item.Command)
+					if ck, ok := ev.Item.check(cmd, matchedRoot, row.Timestamp); ok {
+						nativeChecks = append(nativeChecks, ck)
+					} else if gitCommitCmdRe.MatchString(cmd) && ev.Item.Exit != nil && *ev.Item.Exit == 0 {
+						if _, ok := ev.Item.repoDir(matchedRoot); ok {
+							for _, hash := range extractCommitHashes(ev.Item.Output) {
+								ep.Commits = addUnique(ep.Commits, hash)
+							}
+						}
+					}
+				case "FileChange":
+					if ev.Item.Status == "completed" {
+						for _, p := range ev.Item.changedPaths() {
+							if rel := m.toRel(p, matchedRoot); rel != "" {
+								ep.Files = addUnique(ep.Files, rel)
+								turnHadEdit = true
+							}
+						}
+					}
+				}
 			case "user_message":
 				cleaned := cleanPrompt(ev.Message, 320)
 				if cleaned != "" && !isBoilerplatePrompt(cleaned) {
@@ -906,21 +975,19 @@ func parseCodexSession(path string, m repoMatcher) (Episode, bool) {
 				if raw == "" {
 					raw = item.Arguments
 				}
+				cmd := ""
 				if item.Name == "apply_patch" {
 					turnHadEdit = true
-				} else {
-					cmd := extractCodexCommand(raw)
+					for _, mm := range patchFileRe.FindAllStringSubmatch(raw, -1) {
+						ep.Files = addUnique(ep.Files, m.toRel(mm[1], matchedRoot))
+					}
+				} else if item.Name == "exec_command" || item.Name == "shell_command" || item.Name == "shell" || item.Name == "exec" {
+					cmd = extractCodexCommand(raw)
 					if cmd != "" && item.CallID != "" {
 						pendingCmds[item.CallID] = cmd
 					}
 				}
-				for _, mm := range patchFileRe.FindAllStringSubmatch(raw, -1) {
-					if rel := m.toRel(mm[1], matchedRoot); rel != "" {
-						ep.Files = addUnique(ep.Files, rel)
-						turnHadEdit = true
-					}
-				}
-				for _, mm := range shellWriteRe.FindAllStringSubmatch(raw, -1) {
+				for _, mm := range shellWriteRe.FindAllStringSubmatch(cmd, -1) {
 					p := mm[1]
 					if p == "" {
 						p = mm[2]
@@ -935,47 +1002,26 @@ func parseCodexSession(path string, m repoMatcher) (Episode, bool) {
 				}
 			case "custom_tool_call_output", "function_call_output":
 				outText := decodeToolOutput(item.Output)
-				for _, h := range extractCommitHashes(outText) {
-					ep.Commits = addUnique(ep.Commits, h)
-				}
 				if cmd, ok := pendingCmds[item.CallID]; ok {
 					delete(pendingCmds, item.CallID)
-					if isVerificationCommand(cmd) {
-						ep.Checks = append(ep.Checks, Check{
-							Command:   summarizeCommand(cmd),
-							Status:    inferCheckStatus(outText, false),
-							Output:    summarizeCheckOutput(outText),
-							Timestamp: row.Timestamp,
-						})
+					if gitCommitCmdRe.MatchString(cmd) {
+						for _, h := range extractCommitHashes(outText) {
+							ep.Commits = addUnique(ep.Commits, h)
+						}
+					}
+					if ck, ok := legacyCodexCheck(cmd, outText, row.Timestamp); ok {
+						legacyChecks = append(legacyChecks, ck)
 					}
 				}
 			}
 		}
+		if row.Timestamp != "" {
+			ep.EndedAt = row.Timestamp
+		}
 		return true
 	})
-
-	if matchedRoot == "" {
-		return Episode{}, false
-	}
-	ep.Prompt = pickBestPrompt(prompts)
-	rawSummary := editSummary
-	if rawSummary == "" {
-		rawSummary = finalAnswer
-	}
-	if rawSummary == "" {
-		rawSummary = lastAssistant
-	}
-	if rawSummary != "" {
-		ep.Summary, ep.SummaryBullets = cleanSummary(rawSummary)
-		for _, h := range extractCommitHashes(rawSummary) {
-			ep.Commits = addUnique(ep.Commits, h)
-		}
-	}
-	if ep.Prompt == "" && ep.Summary == "" && len(ep.Checks) == 0 {
-		return Episode{}, false
-	}
-	ep.Checks = dedupeChecks(ep.Checks, 6)
-	return ep, true
+	finishTurn()
+	return turns
 }
 
 func extractCodexCommand(raw string) string {
@@ -1002,9 +1048,12 @@ func extractCodexCommand(raw string) string {
 						parts = append(parts, s)
 					}
 				}
-				return strings.Join(parts, " ")
+				return codexCommandLine(parts)
 			}
 		}
+	}
+	if strings.Count(raw, "exec_command(") != 1 {
+		return ""
 	}
 	if mm := execCmdRe.FindStringSubmatch(raw); mm != nil {
 		return mm[1]
@@ -1101,7 +1150,7 @@ func collectClaude(ctx context.Context, root string, m repoMatcher, cutoff time.
 		if ctx.Err() != nil || len(out) >= maxMatched {
 			break
 		}
-		ep, ok := parseClaudeSession(fe.path, m)
+		ep, ok := parseClaudeSession(ctx, fe.path, m)
 		if ok {
 			out = append(out, ep)
 		}
@@ -1110,7 +1159,7 @@ func collectClaude(ctx context.Context, root string, m repoMatcher, cutoff time.
 	return out, st
 }
 
-func parseClaudeSession(path string, m repoMatcher) (Episode, bool) {
+func parseClaudeSession(ctx context.Context, path string, m repoMatcher) (Episode, bool) {
 	ep := Episode{Agent: "claude", SessionPath: path}
 	matchedRoot := ""
 	pendingBash := map[string]string{}
@@ -1119,7 +1168,7 @@ func parseClaudeSession(path string, m repoMatcher) (Episode, bool) {
 	var lastAssistant string
 	turnHadEdit := false
 
-	scanJSONL(path, 8<<20, func(line []byte) bool {
+	scanJSONL(ctx, path, func(line []byte) bool {
 		var row struct {
 			Type      string `json:"type"`
 			Cwd       string `json:"cwd"`

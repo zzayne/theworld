@@ -2,12 +2,107 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestCodexDesktopTurnsAndExecutedChecks(t *testing.T) {
+	repo := t.TempDir()
+	profile := t.TempDir()
+	t.Setenv("CODEX_HOME", profile)
+	dir := filepath.Join(profile, "sessions")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.Create(filepath.Join(dir, "desktop.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type obj = map[string]any
+	logRow := func(kind, ts string, payload obj) {
+		t.Helper()
+		if err := json.NewEncoder(log).Encode(obj{"type": kind, "timestamp": ts, "payload": payload}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := func(details obj) {
+		logRow("event_msg", "2026-12-08T10:02:00Z", obj{"type": "item_completed", "item": details})
+	}
+	run := func(cmd, cwd, status string, exit any) {
+		item(obj{"type": "CommandExecution", "command": []string{"/bin/zsh", "-lc", cmd}, "cwd": cwd,
+			"status": status, "exit_code": exit, "aggregated_output": "SECRET=example",
+			"duration": obj{"secs": 1, "nanos": 8000000}})
+	}
+	logRow("session_meta", "", obj{"id": "desktop", "cwd": repo})
+	logRow("event_msg", "2026-12-08T10:00:00Z", obj{"type": "task_started", "turn_id": "first"})
+	logRow("event_msg", "", obj{"type": "user_message", "message": "修复导入"})
+	item(obj{"type": "FileChange", "status": "completed", "changes": obj{
+		filepath.Join(repo, "a.go"): obj{"type": "update", "move_path": filepath.Join(repo, "b.go")}}})
+	run("go test ./a", repo, "failed", 1)
+	run("go test ./b -run '^(TestOne|TestTwo)$'", repo, "completed", 0)
+	run("go vet ./...", repo, "inProgress", nil)
+	run("go build ./...", filepath.Dir(repo), "completed", 0)
+	run("rg 'go test' README.md", repo, "completed", 0)
+	run("go test ./broken | tail -1", repo, "completed", 0)
+	logRow("response_item", "", obj{"type": "custom_tool_call_output", "call_id": "read",
+		"output": "test fixture: [main 729d4769] synthetic commit"})
+	// A media event above the line limit must not hide the final reply or later turns.
+	logRow("response_item", "", obj{"type": "image", "data": strings.Repeat("a", 8<<20)})
+	logRow("event_msg", "2026-12-08T10:03:00Z", obj{"type": "task_complete", "last_agent_message": "按文件类型选择导入器。\n- 保留旧格式"})
+	logRow("event_msg", "2026-12-08T11:00:00Z", obj{"type": "task_started", "turn_id": "second"})
+	logRow("event_msg", "", obj{"type": "user_message", "message": "更新菜单"})
+	run("npm test", filepath.Join(repo, "web"), "failed", 1)
+	run("npm test", filepath.Join(repo, "web"), "completed", 0)
+	logRow("event_msg", "2026-12-08T11:02:00Z", obj{"type": "task_complete", "last_agent_message": "菜单改用系统快捷键。"})
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{ClaudeDir: t.TempDir(), AntigravityDir: t.TempDir()}
+	d, err := Inspect(context.Background(), repo, opts)
+	if err != nil || len(d.Episodes) != 2 || d.Sources[0].Dir != dir {
+		t.Fatalf("profile discovery: %+v, %v", d, err)
+	}
+	second, first := d.Episodes[0], d.Episodes[1]
+	if first.SessionID != second.SessionID || first.TurnID != "first" || first.Prompt != "修复导入" || first.Summary != "按文件类型选择导入器。" ||
+		!slices.Equal(first.Files, []string{"a.go", "b.go"}) || len(first.Commits) != 0 || first.EndedAt != "2026-12-08T10:03:00Z" {
+		t.Fatalf("first turn: %+v", first)
+	}
+	if len(first.Checks) != 2 || first.Checks[0].Command != "go test ./a" || first.Checks[0].Status != "failed" ||
+		first.Checks[1].Status != "passed" || first.Checks[1].DurationMS != 1008 || strings.Contains(first.Checks[1].Output, "example") {
+		t.Fatalf("first checks: %+v", first.Checks)
+	}
+	if second.TurnID != "second" || second.Prompt != "更新菜单" || second.Summary != "菜单改用系统快捷键。" || len(second.Files) != 0 ||
+		len(second.Checks) != 1 || second.Checks[0].Command != `cd "web" && npm test` || second.Checks[0].Status != "passed" {
+		t.Fatalf("second turn: %+v", second)
+	}
+	opts.CodexDir = t.TempDir()
+	d, err = Inspect(context.Background(), repo, opts)
+	if err != nil || len(d.Episodes) != 0 || d.Sources[0].Dir != opts.CodexDir {
+		t.Fatalf("explicit store: %+v, %v", d, err)
+	}
+}
+
+func TestCodexLegacyExitEvidence(t *testing.T) {
+	for _, tc := range []struct{ output, want string }{
+		{`{"output":"failed","metadata":{"exit_code":1}}`, "failed"},
+		{"Process exited with code 0\nOutput:\nok", "passed"},
+		{"Process running with session ID 42\nOutput:\nProcess exited with code 0", ""},
+		{"Script completed\nOutput:\nall good", ""},
+	} {
+		ck, ok := legacyCodexCheck("go test ./...", tc.output, "")
+		if ck.Status != tc.want || ok != (tc.want != "") {
+			t.Errorf("output %q: %+v, %t", tc.output, ck, ok)
+		}
+	}
+	prompt := cleanPrompt(`<send_user_message_question_reply>[{"questionItemId":"call_42","question":"更新哪一端？","answer":"移动端"}]</send_user_message_question_reply>`, 320)
+	if prompt != "更新哪一端？ 移动端" {
+		t.Fatalf("question reply: %q", prompt)
+	}
+}
 
 func TestCollectCodexClaudeAntigravityAndRedact(t *testing.T) {
 	tmp := t.TempDir()
@@ -30,7 +125,9 @@ func TestCollectCodexClaudeAntigravityAndRedact(t *testing.T) {
 		`{"type":"response_item","timestamp":"2026-12-08T10:00:02Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Fix ENG-1042 loop body node deletion and verify with go test (ignore token sk-secret1234567890abcdef)"}]}}`,
 		`{"type":"response_item","timestamp":"2026-12-08T10:01:00Z","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"c1","input":"*** Begin Patch\n*** Update File: internal/workflow/edit.go\n@@\n*** End Patch"}}`,
 		`{"type":"response_item","timestamp":"2026-12-08T10:02:00Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"c2","input":"text((await tools.exec_command({cmd:` + "`go test -race ./internal/workflow/...`" + `})).output)"}}`,
-		`{"type":"response_item","timestamp":"2026-12-08T10:02:05Z","payload":{"type":"custom_tool_call_output","call_id":"c2","output":[{"type":"input_text","text":"Script completed\nCommand exited with code 0\nok\tgithub.com/example/internal/workflow\t0.4s\n[main 729d4769] fix loop body delete"}]}}`,
+		`{"type":"response_item","timestamp":"2026-12-08T10:02:05Z","payload":{"type":"custom_tool_call_output","call_id":"c2","output":[{"type":"input_text","text":"Script completed\nCommand exited with code 0\nok\tgithub.com/example/internal/workflow\t0.4s"}]}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"commit","arguments":"{\"cmd\":\"git commit -m fix\"}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"commit","output":"Process exited with code 0\n[main 729d4769] fix loop body delete"}}`,
 		`{"type":"response_item","timestamp":"2026-12-08T10:03:00Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Allowed remove_node inside loop body containers.\n- Pruned dangling edges\n- Reindexed collector ports"}]}}`,
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(codexDir, "rollout-1.jsonl"), []byte(codexMatch), 0600); err != nil {

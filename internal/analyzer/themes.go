@@ -30,6 +30,7 @@ type Verification struct {
 type SessionRef struct {
 	Agent     string `json:"agent"`
 	SessionID string `json:"session_id"`
+	TurnID    string `json:"turn_id,omitempty"`
 	Timestamp string `json:"timestamp,omitempty"`
 	Prompt    string `json:"prompt,omitempty"`
 }
@@ -755,9 +756,6 @@ func scoreEpisode(t ThemeDossier, ep sessions.Episode) int {
 			score += 3
 		}
 	}
-	if t.Key == "Working tree" && len(t.Commits) == 0 && hasGap && gap <= 4*time.Hour && score == 0 {
-		score += 3
-	}
 	if score > 0 && hasGap {
 		if gap <= 3*time.Hour {
 			score += 2
@@ -800,7 +798,7 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 		// Record session provenance links (deduplicated).
 		seenRef := map[string]bool{}
 		for _, h := range hits {
-			key := h.ep.Agent + ":" + h.ep.SessionID
+			key := h.ep.Agent + ":" + h.ep.SessionID + ":" + h.ep.TurnID
 			if seenRef[key] {
 				continue
 			}
@@ -812,6 +810,7 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 			t.Sessions = append(t.Sessions, SessionRef{
 				Agent:     h.ep.Agent,
 				SessionID: h.ep.SessionID,
+				TurnID:    h.ep.TurnID,
 				Timestamp: ts,
 				Prompt:    h.ep.Prompt,
 			})
@@ -834,9 +833,7 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 			t.Approach.Summary = best.Summary
 			t.Approach.Source = src
 			t.Approach.Provenance = "session"
-			if len(best.SummaryBullets) > 0 {
-				t.Approach.Highlights = append([]string(nil), best.SummaryBullets...)
-			}
+			t.Approach.Highlights = slices.Clone(best.SummaryBullets)
 		}
 
 		// 3. Collect actual executed verification checks across matched episodes.
@@ -845,7 +842,11 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 		for _, h := range hits {
 			for _, ck := range h.ep.Checks {
 				if idx, ok := seenCmd[ck.Command]; ok {
-					checks[idx] = ck
+					if current, ok := parseTimeFlex(checks[idx].Timestamp); ok {
+						if next, ok := parseTimeFlex(ck.Timestamp); ok && next.After(current) {
+							checks[idx] = ck
+						}
+					}
 					continue
 				}
 				seenCmd[ck.Command] = len(checks)

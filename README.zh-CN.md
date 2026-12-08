@@ -95,7 +95,7 @@ theworld freeze --commits 5 --format json
 theworld freeze --base main --head HEAD --format markdown
 
 # 诊断当前仓库匹配到的本机 Agent 会话
-theworld sessions --since today
+theworld sessions --format json
 ```
 
 日期参数按本地时区计算并包含结束当天；`--author me` 会自动匹配当前 Git 配置的邮箱（回退到用户名）。在工作台顶部工具栏中也可以随时切换时间范围、作者或点击刷新重新冻结。
@@ -116,14 +116,14 @@ The World 默认以只读方式匹配本机已有的 Agent 会话文件，用于
 
 | Agent | 默认读取路径 |
 | --- | --- |
-| **Codex** | `~/.codex/sessions` |
+| **Codex** | 已设置 `CODEX_HOME` 时使用 `$CODEX_HOME/sessions`，默认使用 `~/.codex/sessions` |
 | **Claude Code** | `~/.claude/projects` |
 | **Antigravity** | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` |
 
 - 支持 `git worktree list` 关联目录、已归档 worktree 及标准化 `origin` 仓库地址匹配。
 - 自动过滤 `<system-reminder>` 等系统注入标签，跳过无意义短回复，并对常见密钥/Token 做脱敏处理。
 - 可随时通过 `--no-sessions` 或环境变量 `THEWORLD_NO_SESSIONS=1` 关闭采集。
-- 使用 `theworld sessions --since today`（或追加 `--format json`）即可排查会话命中情况。
+- 运行 `theworld sessions --format json` 可核对匹配结果。包含轮次边界的 Codex 日志会同时返回 session ID 和 `turn_id`。每轮分别保留用户需求、助手公开说明、修改文件和验证记录。Codex Desktop 的命令事件按进程退出码及实际工作目录归集。
 
 ---
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestThemeEvidence(t *testing.T) {
@@ -106,6 +107,28 @@ func TestSessionEnrichmentAndDossierPrecedence(t *testing.T) {
 	}
 	if t2.Approach.Source != "session:claude" || t2.Verification.Status != "passed" || len(t2.Verification.SessionChecks) != 1 {
 		t.Fatalf("expected claude session to supplement missing approach & verification: %+v %+v", t2.Approach, t2.Verification)
+	}
+}
+
+func TestWorkingTreeMatchesEditsFromSpecificTurns(t *testing.T) {
+	now := time.Now().UTC()
+	timestamp := func(offset time.Duration) string { return now.Add(offset).Format(time.RFC3339Nano) }
+	snap := gitdiff.Snapshot{
+		Files: []gitdiff.File{{Path: "parser.go", Added: 1}},
+		Sessions: []sessions.Episode{
+			{Agent: "codex", SessionID: "s", TurnID: "other", EndedAt: timestamp(0), Files: []string{"menu.go"},
+				Checks: []sessions.Check{{Command: "npm test", Status: "failed"}}},
+			{Agent: "codex", SessionID: "s", TurnID: "fix", EndedAt: timestamp(-time.Minute), Files: []string{"parser.go"},
+				Prompt: "修复解析", Summary: "使用命令退出码", Checks: []sessions.Check{{Command: "go test", Status: "passed", Timestamp: timestamp(-time.Minute)}}},
+			{Agent: "codex", SessionID: "s", TurnID: "repro", EndedAt: timestamp(-time.Hour), Files: []string{"parser.go"},
+				Checks: []sessions.Check{{Command: "go test", Status: "failed", Timestamp: timestamp(-time.Hour)}}},
+		},
+	}
+	theme := Analyze(snap).Themes[0]
+	if len(theme.Sessions) != 2 || theme.Sessions[0].TurnID != "fix" || theme.Sessions[1].TurnID != "repro" ||
+		theme.Requirement.Text != "修复解析" || theme.Approach.Summary != "使用命令退出码" || len(theme.Approach.Highlights) != 0 ||
+		theme.Verification.Status != "passed" || len(theme.Verification.SessionChecks) != 1 {
+		t.Fatalf("working tree: %+v", theme)
 	}
 }
 

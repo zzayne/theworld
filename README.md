@@ -95,7 +95,7 @@ theworld freeze --commits 5 --format json
 theworld freeze --base main --head HEAD --format markdown
 
 # Diagnose local agent session matching for the current repository
-theworld sessions --since today
+theworld sessions --format json
 ```
 
 Dates use local time and include the entire end date. Supply a Git author pattern or use `me` for your configured Git email (falling back to your name). The workbench header lets you switch time windows, authors, or re-freeze in place.
@@ -116,14 +116,14 @@ By default, The World performs read-only matching against local agent transcript
 
 | Agent | Default Local Path |
 | --- | --- |
-| **Codex** | `~/.codex/sessions` |
+| **Codex** | `$CODEX_HOME/sessions` when configured, otherwise `~/.codex/sessions` |
 | **Claude Code** | `~/.claude/projects` |
 | **Antigravity** | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` |
 
 - Supports linked and archived Git worktrees via `git worktree list` and normalized `origin` remote URL matching.
 - Strips system XML tags (`<system-reminder>`, etc.), redacts common API tokens/secrets, and avoids polluting summaries with trivial acknowledgments.
 - Opt out anytime via `--no-sessions` or `THEWORLD_NO_SESSIONS=1`.
-- Inspect what matched with `theworld sessions --since today` (or `--format json`).
+- Run `theworld sessions --format json` to inspect matches. Codex records with turn boundaries include a `turn_id` alongside the session ID. Each turn carries its own request, public assistant summary, changed files and checks. For Desktop command events, checks use the process exit code and working directory.
 
 ---
 

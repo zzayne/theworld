@@ -153,7 +153,7 @@ func Handler(r analyzer.Report, host string) http.Handler {
 		}
 		for _, ep := range baseline.Snapshot.Sessions {
 			for _, ref := range target.Sessions {
-				if ref.Agent == ep.Agent && ref.SessionID == ep.SessionID {
+				if ref.Agent == ep.Agent && ref.SessionID == ep.SessionID && ref.TurnID == ep.TurnID {
 					in.Sessions = append(in.Sessions, ep)
 					break
 				}
