@@ -1,0 +1,40 @@
+{
+  "name": "@zzayne/theworld",
+  "version": "0.1.0",
+  "description": "Stop time on runaway AI coding diffs — change mastery, risk audit, embedded Web UI, and MCP server.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zzayne/theworld.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/zzayne/theworld#readme",
+  "keywords": [
+    "git",
+    "diff",
+    "code-review",
+    "ai-coding",
+    "mcp",
+    "cli",
+    "codex",
+    "claude-code"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "theworld": "bin/theworld.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
