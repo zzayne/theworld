@@ -1,1448 +1,1191 @@
-(() => {
-  function detectInitialLang() {
-    const q = new URLSearchParams(window.location.search).get("lang");
-    if (q === "en" || q === "zh") return q;
-    const saved = localStorage.getItem("theworld_lang");
-    if (saved === "en" || saved === "zh") return saved;
-    return (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
-  }
-
-  const state = {
-    lang: detectInitialLang(),
-    report: null,
-    history: null,
-    selectedKey: "",
-    filterStatus: "all",
-    search: "",
-    editingSection: null,
-    drawerOpen: false,
-    drawerStops: [],
-    drawerIndex: 0,
-    mobileDetail: false,
-    busy: false,
-  };
-
-  const I18N = {
-    zh: {
-      pageTitle: "The World — 变更主题监理台",
-      langToggle: "EN",
-      refresh: "刷新",
-      refreshTitle: "重新读取当前范围",
-      recordTheme: "记录主题",
-      copyBrief: "复制汇报",
-      themesTitle: "变更主题",
-      searchPlaceholder: "筛选主题或编号",
-      prevStop: "上一站",
-      nextStop: "下一站",
-      newThemeTitle: "记录新的变更主题",
-      cancel: "取消",
-      save: "保存",
-      edit: "编辑",
-      fieldKey: "编号 / 模块",
-      fieldKeyPlaceholder: "如 ENG-1042",
-      fieldTitle: "主题标题 *",
-      fieldTitlePlaceholder: "一句话说清这次做了什么",
-      fieldReqPlaceholder: "背景与验收目标",
-      fieldAppPlaceholder: "核心改法与架构取舍",
-      fieldVerPlaceholder: "怎么验的、结果如何、还有什么边界未验",
-      saveTheme: "保存主题",
-      scopeWorking: "工作区变更",
-      scopeToday: "今天",
-      scope7d: "近 7 天",
-      scope30d: "近 30 天",
-      scopeCommits: (n) => `最近 ${n} 提交`,
-      scopeCustom: "自定义范围",
-      allAuthors: "全部作者",
-      onlyMe: "只看我的",
-      filterAll: "全部",
-      filterPending: "待验收",
-      filterApproved: "已通过",
-      filterChanges: "需修改",
-      progressSummary: (done, total) => `已把关 ${done}/${total}`,
-      emptyFiltered: "当前筛选下暂无主题",
-      emptyScope: "当前范围暂无变更主题",
-      resetFilters: "重置筛选",
-      view7d: "查看近 7 天",
-      missingReqBadge: "缺需求",
-      commitsCount: (n) => `${n} 个提交`,
-      filesCount: (n) => `${n} 个文件`,
-      docEmpty: "请选择左侧一个变更主题，或切换上方时间范围。",
-      backToList: "← 返回主题列表",
-      approve: "通过",
-      requestChanges: "需修改",
-      resetDecision: "重置",
-      secRequirement: "原始需求",
-      secApproach: "修改思路",
-      secVerification: "验收方式与结果",
-      secTour: "重点代码导览",
-      tourCount: (n) => `${n} 处关键点`,
-      tourCta: "查看 →",
-      tourEmpty: "当前主题暂无关联代码变更。",
-      tourFallbackWhy: "抽查该文件核心变更。",
-      tourIndexWhy: "来自底层 Git 提交索引的文件抽查。",
-      sessionFooterLabel: "本机会话采集",
-      gitIndexSummary: (c, f, a, d) => `Git 提交索引 · ${c} 个提交 · ${f} 个文件（+${a} / -${d}）`,
-      reqPlaceholder: "记录这个主题要解决的原始问题与目标…",
-      reqMissingNotice: "尚未记录原始需求输入，缺少需求锚点时较难判断是否做偏。",
-      addRequirement: "补充需求",
-      appPlaceholder: "一句话概括核心修改思路与取舍…",
-      appBulletsPlaceholder: "关键改法要点（每行一条）",
-      verMethodPlaceholder: "验收方式（单测、回归脚本、真机实测等）",
-      verResultPlaceholder: "实际结果",
-      verUncoveredPlaceholder: "未覆盖边界（可选）",
-      verOptPassed: "验收通过",
-      verOptPartial: "部分验收（仍有未覆盖边界）",
-      verOptFailed: "验收失败",
-      verOptUnverified: "尚未验收",
-      verdictPassed: "✓ 验收通过",
-      verdictFailed: "✕ 验收未通过",
-      verdictPartial: "◐ 部分验收",
-      verdictUnverified: "○ 尚未执行实测",
-      uncoveredPrefix: "未覆盖边界 · ",
-      rerun: "重新运行",
-      runThemeTests: "运行本主题单测",
-      runLocalGates: "运行本地门禁",
-      recordVerify: "记录验收",
-      moreTests: (n) => `+${n} 项`,
-      synthBtn: "AI 提炼",
-      resynthBtn: "重新提炼",
-      synthesizing: (label) => `${label} 提炼中…`,
-      running: "运行中…",
-      whatToCheck: "看什么",
-      diffMissing: "当前范围快照中未包含该文件 diff。",
-      diffBinary: (a, d) => `二进制文件变更（+${a} / -${d}）。`,
-      diffEmpty: "无文本差异内容。",
-      diffTruncated: (shown, total) => `仅展示前 ${shown} 行差异（共 ${total} 行）。`,
-      srcVerify: "本机实测",
-      srcAiCodex: "Codex 提炼",
-      srcAiClaude: "Claude Code 提炼",
-      srcAiDraft: "AI 提炼（待确认）",
-      srcSession: (agent, isVerify) => `${agent} ${isVerify ? "实测" : "会话"}`,
-      srcHuman: "人工记录",
-      srcAgent: "Agent 记录",
-      srcCommit: "来自 Commit",
-      srcTests: "涉及单测",
-      srcGates: "门禁实测",
-      srcDerived: "自动归纳",
-      srcPending: "待补充",
-      stApproved: "已通过",
-      stChanges: "需修改",
-      stFailed: "实测失败",
-      stPartial: "部分验收",
-      stPassed: "实测通过",
-      stUnverified: "未实测",
-      vPassed: "验收通过",
-      toastApproved: (k) => `已通过：${k}`,
-      toastChanges: (k) => `已标记需修改：${k}`,
-      toastReset: "已重置",
-      toastSaved: "已保存",
-      toastSaveErr: (m) => `保存失败：${m}`,
-      toastSaveExc: (m) => `保存异常：${m}`,
-      toastNoAI: "未检测到本机 codex / claude CLI（或配置 THEWORLD_AI_KEY）",
-      toastSynthErr: (m) => `提炼失败：${m}`,
-      toastSynthOk: (l) => `已通过 ${l} 提炼并缓存`,
-      toastSynthExc: (m) => `提炼异常：${m}`,
-      toastGateErr: (m) => `门禁执行失败：${m}`,
-      toastThemeVerifyOk: "主题单测执行完成",
-      toastGateOk: "门禁执行完成",
-      toastGateExc: (m) => `门禁异常：${m}`,
-      toastRefreshErr: (m) => `刷新失败：${m}`,
-      toastRefreshed: (r) => `已切换：${r || "已刷新"}`,
-      toastRefreshExc: (m) => `刷新异常：${m}`,
-      toastCopied: "已复制当前主题汇报 Markdown",
-      toastCopyErr: "复制失败：请检查浏览器剪贴板权限",
-      toastAddedTheme: "已添加新的变更主题",
-      mdNone: "（暂无）",
-      mdStatus: "状态：",
-      mdMethod: "方式：",
-      mdResult: "结果：",
-      mdUncovered: "未覆盖边界：",
-    },
-    en: {
-      pageTitle: "The World — Change Theme Workbench",
-      langToggle: "中文",
-      refresh: "Refresh",
-      refreshTitle: "Re-freeze current scope",
-      recordTheme: "New Theme",
-      copyBrief: "Copy Brief",
-      themesTitle: "Change Themes",
-      searchPlaceholder: "Filter themes or tickets",
-      prevStop: "Prev",
-      nextStop: "Next",
-      newThemeTitle: "Record New Change Theme",
-      cancel: "Cancel",
-      save: "Save",
-      edit: "Edit",
-      fieldKey: "Key / Module",
-      fieldKeyPlaceholder: "e.g. ENG-1042",
-      fieldTitle: "Theme Title *",
-      fieldTitlePlaceholder: "One-line summary of what changed",
-      fieldReqPlaceholder: "Context and acceptance goal",
-      fieldAppPlaceholder: "Core approach and architectural trade-offs",
-      fieldVerPlaceholder: "How it was verified, result, and remaining gaps",
-      saveTheme: "Save Theme",
-      scopeWorking: "Working Tree",
-      scopeToday: "Today",
-      scope7d: "Last 7 Days",
-      scope30d: "Last 30 Days",
-      scopeCommits: (n) => `Last ${n} Commits`,
-      scopeCustom: "Custom Scope",
-      allAuthors: "All Authors",
-      onlyMe: "Only Me",
-      filterAll: "All",
-      filterPending: "Pending",
-      filterApproved: "Approved",
-      filterChanges: "Changes",
-      progressSummary: (done, total) => `Reviewed ${done}/${total}`,
-      emptyFiltered: "No themes match this filter",
-      emptyScope: "No change themes in this scope",
-      resetFilters: "Reset Filters",
-      view7d: "View Last 7 Days",
-      missingReqBadge: "No req",
-      commitsCount: (n) => `${n} ${n === 1 ? "commit" : "commits"}`,
-      filesCount: (n) => `${n} ${n === 1 ? "file" : "files"}`,
-      docEmpty: "Select a change theme on the left, or switch the time scope above.",
-      backToList: "← Back to themes",
-      approve: "Approve",
-      requestChanges: "Needs Changes",
-      resetDecision: "Reset",
-      secRequirement: "Original Requirement",
-      secApproach: "Change Approach",
-      secVerification: "Verification & Results",
-      secTour: "Guided Code Tour",
-      tourCount: (n) => `${n} key ${n === 1 ? "stop" : "stops"}`,
-      tourCta: "Inspect →",
-      tourEmpty: "No code changes linked to this theme.",
-      tourFallbackWhy: "Inspect core changes in this file.",
-      tourIndexWhy: "File inspection from the Git commit index.",
-      sessionFooterLabel: "Local Sessions",
-      gitIndexSummary: (c, f, a, d) => `Git Commit Index · ${c} ${c === 1 ? "commit" : "commits"} · ${f} ${f === 1 ? "file" : "files"} (+${a} / -${d})`,
-      reqPlaceholder: "Describe the original requirement and acceptance criteria…",
-      reqMissingNotice: "No original requirement recorded yet — harder to verify alignment.",
-      addRequirement: "Add Requirement",
-      appPlaceholder: "Summarize the core approach and trade-offs…",
-      appBulletsPlaceholder: "Key implementation highlights (one per line)",
-      verMethodPlaceholder: "Verification method (unit tests, regression script, device run)",
-      verResultPlaceholder: "Actual observed result",
-      verUncoveredPlaceholder: "Uncovered edge cases (optional)",
-      verOptPassed: "Passed",
-      verOptPartial: "Partial (uncovered cases remain)",
-      verOptFailed: "Failed",
-      verOptUnverified: "Unverified",
-      verdictPassed: "✓ Verification Passed",
-      verdictFailed: "✕ Verification Failed",
-      verdictPartial: "◐ Partially Verified",
-      verdictUnverified: "○ Not Verified Yet",
-      uncoveredPrefix: "Uncovered · ",
-      rerun: "Re-run",
-      runThemeTests: "Run Theme Tests",
-      runLocalGates: "Run Local Gates",
-      recordVerify: "Record Result",
-      moreTests: (n) => `+${n} more`,
-      synthBtn: "AI Distill",
-      resynthBtn: "Re-distill",
-      synthesizing: (label) => `Distilling via ${label}…`,
-      running: "Running…",
-      whatToCheck: "What to check",
-      diffMissing: "This file diff is not included in the current snapshot.",
-      diffBinary: (a, d) => `Binary file change (+${a} / -${d}).`,
-      diffEmpty: "No textual diff content.",
-      diffTruncated: (shown, total) => `Showing first ${shown} lines of ${total}.`,
-      srcVerify: "Local Run",
-      srcAiCodex: "Codex Distilled",
-      srcAiClaude: "Claude Code Distilled",
-      srcAiDraft: "AI Distilled (Draft)",
-      srcSession: (agent, isVerify) => `${agent} ${isVerify ? "Run" : "Session"}`,
-      srcHuman: "Manual Note",
-      srcAgent: "Agent Recorded",
-      srcCommit: "From Commit",
-      srcTests: "Tests Touched",
-      srcGates: "Local Gates",
-      srcDerived: "Auto-derived",
-      srcPending: "Pending",
-      stApproved: "Approved",
-      stChanges: "Changes",
-      stFailed: "Failed",
-      stPartial: "Partial",
-      stPassed: "Verified",
-      stUnverified: "Unverified",
-      vPassed: "Verified",
-      toastApproved: (k) => `Approved: ${k}`,
-      toastChanges: (k) => `Requested changes: ${k}`,
-      toastReset: "Decision reset",
-      toastSaved: "Saved",
-      toastSaveErr: (m) => `Save failed: ${m}`,
-      toastSaveExc: (m) => `Save error: ${m}`,
-      toastNoAI: "No local codex / claude CLI detected (or set THEWORLD_AI_KEY)",
-      toastSynthErr: (m) => `Distillation failed: ${m}`,
-      toastSynthOk: (l) => `Distilled and cached via ${l}`,
-      toastSynthExc: (m) => `Distillation error: ${m}`,
-      toastGateErr: (m) => `Gate failed: ${m}`,
-      toastThemeVerifyOk: "Theme tests completed",
-      toastGateOk: "Local gates completed",
-      toastGateExc: (m) => `Gate error: ${m}`,
-      toastRefreshErr: (m) => `Refresh failed: ${m}`,
-      toastRefreshed: (r) => `Switched: ${r || "Refreshed"}`,
-      toastRefreshExc: (m) => `Refresh error: ${m}`,
-      toastCopied: "Copied theme brief as Markdown",
-      toastCopyErr: "Copy failed: check clipboard permissions",
-      toastAddedTheme: "Recorded new change theme",
-      mdNone: "(none)",
-      mdStatus: "Status: ",
-      mdMethod: "Method: ",
-      mdResult: "Result: ",
-      mdUncovered: "Uncovered: ",
-    },
-  };
-
-  function tr(key, ...args) {
-    const dict = I18N[state.lang] || I18N.zh;
-    const val = dict[key];
-    return typeof val === "function" ? val(...args) : val ?? key;
-  }
-
-  function localizeBackendText(s) {
-    const raw = String(s ?? "");
-    if (state.lang !== "en" || !raw) return raw;
-    let out = raw;
-    out = out.replace(/^当前工作区单测\s*·\s*(\d+)\s*项通过，(\d+)\s*项失败$/, "Workspace tests · $1 passed, $2 failed");
-    out = out.replace(/^会话中自动执行了\s*(\d+)\s*项验证命令（详见下方验证记录）。$/, "Executed $1 verification command(s) during local agent session.");
-    out = out.replace(/^全部\s*(\d+)\s*项验证命令执行通过。$/, "All $1 verification command(s) passed.");
-    out = out.replace(/^(\d+)\s*项通过，(\d+)\s*项失败。$/, "$1 passed, $2 failed.");
-    out = out.replace(/^核心逻辑：/, "Core Logic: ");
-    out = out.replace(/^测试验证：/, "Test Coverage: ");
-    out = out.replace(/^风险边界：/, "Risk Boundary: ");
-    out = out.replace(/^数据结构迁移：/, "Schema Migration: ");
-    out = out.replace(/^权限与安全边界：/, "Auth & Security: ");
-    out = out.replace(/^接口契约：/, "API Contract: ");
-    out = out.replace(/^配置与基础设施：/, "Config & Infra: ");
-    out = out.replace(/^交互与视图：/, "UI & View: ");
-    out = out.replace(/^重点查看\s*(.+?)\s*的逻辑变更与边界处理（(\+\d+ \/ -\d+)）。$/, "Inspect logic changes and edge cases in $1 ($2).");
-    out = out.replace(/^抽查该文件的核心修改（(\+\d+ \/ -\d+)）。$/, "Review core modifications in this file ($1).");
-    out = out.replace(/^检查\s*(.+?)\s*等测试断言是否覆盖关键边界（(\+\d+ \/ -\d+)）。$/, "Verify test assertions in $1 cover key edge cases ($2).");
-    out = out.replace(/^检查测试覆盖与核心断言（(\+\d+ \/ -\d+)）。$/, "Verify test coverage and core assertions ($1).");
-    out = out.replace(/^查看本次改动内容（(\+\d+ \/ -\d+)）。$/, "Review changes in this file ($1).");
-    out = out.replace(/^确认表结构变更可安全执行并兼顾已有数据。$/, "Confirm schema changes apply safely on existing data.");
-    out = out.replace(/^确认鉴权条件、访问主体与隔离边界没有放宽。$/, "Confirm authorization checks and isolation boundaries are not weakened.");
-    out = out.replace(/^确认对外路由、入参校验与返回结构保持兼容。$/, "Confirm routes, input validation, and response shapes stay compatible.");
-    out = out.replace(/^确认环境配置、依赖或部署参数改动符合预期。$/, "Confirm config, dependency, and deployment changes match expectations.");
-    out = out.replace(/^本次修改集中在\s*(.+?)。$/, "Changes are concentrated in $1.");
-    out = out.replace(/^变更涉及\s*(.+)$/, (_, list) => "Touches " + list.replace(/、/g, ", "));
-    out = out.replace(/^缺少已执行的验收记录。$/, "No executed verification records yet.");
-    out = out.replace(/^尚无实测覆盖。$/, "No live test run recorded yet.");
-    return out;
-  }
-
-  function applyStaticI18n() {
-    document.documentElement.lang = state.lang === "en" ? "en" : "zh-CN";
-    document.title = tr("pageTitle");
-    const langBtn = $("langToggleBtn");
-    if (langBtn) langBtn.textContent = tr("langToggle");
-    const refreshBtn = $("refreshBtn");
-    if (refreshBtn) refreshBtn.title = tr("refreshTitle");
-    document.querySelectorAll("[data-i18n]").forEach((el) => {
-      el.textContent = tr(el.dataset.i18n);
-    });
-    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
-      el.placeholder = tr(el.dataset.i18nPlaceholder);
-    });
-    const sel = $("scopeSelect");
-    if (sel) {
-      const map = {
-        working: tr("scopeWorking"),
-        today: tr("scopeToday"),
-        "7d": tr("scope7d"),
-        "30d": tr("scope30d"),
-        "commits:20": tr("scopeCommits", 20),
-      };
-      Object.entries(map).forEach(([v, text]) => {
-        const opt = sel.querySelector(`option[value="${CSS.escape(v)}"]`);
-        if (opt) opt.textContent = text;
-      });
-    }
-    const authorSel = $("authorSelect");
-    if (authorSel) {
-      const optAll = authorSel.querySelector('option[value=""]');
-      if (optAll) optAll.textContent = tr("allAuthors");
-      const optMe = authorSel.querySelector('option[value="me"]');
-      if (optMe) optMe.textContent = tr("onlyMe");
-    }
-  }
+(function () {
+  "use strict";
 
   const $ = (id) => document.getElementById(id);
-
-  function esc(s) {
-    return String(s ?? "").replace(/[&<>"']/g, (m) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    }[m]));
+  const words = {
+    walkthrough: ["AI 变更导览", "AI change walkthrough"],
+    themes: ["变更主题", "Change themes"],
+    search: ["搜索主题或编号", "Search themes or keys"],
+    scope: ["Git 范围", "Git scope"],
+    working: ["工作区", "Working tree"],
+    root: ["仓库根目录", "Repository root"],
+    staged: ["暂存区", "Staged"],
+    today: ["今天", "Today"],
+    week: ["近 7 天", "Last 7 days"],
+    month: ["近 30 天", "Last 30 days"],
+    recent: ["最近 20 次提交", "Last 20 commits"],
+    author: ["作者", "Author"],
+    all: ["全部作者", "All authors"],
+    me: ["我的提交", "My commits"],
+    refresh: ["刷新", "Refresh"],
+    language: ["切换语言", "Switch language"],
+    copy: ["复制导览", "Copy guide"],
+    copied: ["已复制导览", "Guide copied"],
+    newTheme: ["记录主题", "New theme"],
+    key: ["编号或模块", "Key or module"],
+    title: ["主题标题", "Theme title"],
+    input: ["输入与背景", "Context & input"],
+    approach: ["思路与取舍", "Reasoning & approach"],
+    outputs: ["产出导览", "Outputs & guided tour"],
+    timeline: ["AI 轮次轨迹", "AI turn timeline"],
+    index: ["Git 提交与文件索引", "Git commits & file index"],
+    logs: ["会话执行记录", "Session commands"],
+    from: ["原始输入", "Original input"],
+    thinking: ["思路与要点", "Approach & notes"],
+    changed: ["本轮改动文件", "Files in this turn"],
+    generate: ["生成解说", "Generate guide"],
+    engine: ["AI 导览解说", "AI narration"],
+    busy: ["正在生成…", "Generating…"],
+    noEngine: ["未配置引擎", "No engine configured"],
+    edit: ["编辑", "Edit"],
+    save: ["保存", "Save"],
+    cancel: ["取消", "Cancel"],
+    bullets: ["要点（每行一条）", "Key points (one per line)"],
+    noInput: ["未找到原始输入。", "Original input unavailable."],
+    noSummary: ["未记录思路。", "No approach recorded."],
+    noStops: ["此主题还没有导览站点。", "No reading stops for this theme yet."],
+    empty: ["当前范围没有变更主题", "No themes in this scope"],
+    noMatch: ["没有匹配的主题", "No matching themes"],
+    emptyHint: ["切换 Git 范围或记录一个主题。", "Choose another Git scope or create a theme."],
+    file: ["个文件", "file"],
+    files: ["个文件", "files"],
+    commit: ["次提交", "commit"],
+    commits: ["次提交", "commits"],
+    turn: ["轮", "turn"],
+    turns: ["轮", "turns"],
+    request: ["会话输入", "Session input"],
+    notes: ["导览笔记", "Guide notes"],
+    derived: ["据 Git 推断", "Inferred from Git"],
+    history: ["Git 提交", "Git commit"],
+    missing: ["来源缺失", "Source unavailable"],
+    contract: ["接口契约", "API contract"],
+    schema: ["数据结构", "Data model"],
+    core: ["核心逻辑", "Core logic"],
+    ui: ["视图交互", "User interface"],
+    config: ["配置工程", "Configuration"],
+    test: ["测试覆盖", "Test coverage"],
+    docs: ["文档", "Documentation"],
+    prev: ["上一站", "Previous stop"],
+    next: ["下一站", "Next stop"],
+    close: ["关闭", "Close"],
+    stop: ["阅读站点", "Reading stop"],
+    scopeDiff: ["当前范围的 Diff", "Diff in this scope"],
+    missingDiff: ["当前 Git 范围没有此文件的差异。", "This file has no diff in the selected Git scope."],
+    binary: ["二进制文件", "Binary file"],
+    noDiff: ["没有文本差异", "No text changes"],
+    symbols: ["变更符号", "Changed symbols"],
+    added: ["新增", "added"],
+    removed: ["移除", "removed"],
+    modified: ["修改", "modified"],
+    failed: ["操作未完成", "Request failed"],
+    loaded: ["已刷新", "Refreshed"],
+    saved: ["导览已保存", "Guide saved"],
+    loading: ["正在读取变更…", "Loading changes…"],
+    command: ["命令", "Command"],
+    untimed: ["工作区快照", "Working snapshot"],
+    connectors: ["外部 MCP", "External MCP"],
+    connectorsTitle: ["外部工单 MCP 连接器", "External ticket MCP connectors"],
+    connectorsIntro: [
+      "接入远程 HTTP/SSE 或本地 stdio MCP，在会话或提交命中工单号时自动拉取工单上下文并缓存。",
+      "Connect remote HTTP/SSE or local stdio MCP servers to fetch and cache ticket context when sessions or commits mention a ticket ID.",
+    ],
+    addConnector: ["新增连接器", "Add connector"],
+    editConnector: ["编辑连接器", "Edit connector"],
+    noConnectors: ["尚未配置外部工单 MCP 连接器。", "No external ticket MCP connectors configured yet."],
+    connName: ["连接器名称", "Connector name"],
+    connTransport: ["传输协议", "Transport"],
+    connTransportHTTP: ["远程 Streamable HTTP / SSE（自动）", "Remote Streamable HTTP / SSE (auto)"],
+    connTransportSSE: ["远程 Legacy SSE", "Remote Legacy SSE"],
+    connTransportStdio: ["本地 stdio 命令", "Local stdio command"],
+    connURL: ["MCP Endpoint URL", "MCP endpoint URL"],
+    connCommand: ["命令", "Command"],
+    connArgs: ["参数（每行一个）", "Args (one per line)"],
+    connHeaders: ["请求头（每行 Key: Value，支持 ${ENV_VAR}）", "Headers (Key: Value per line, supports ${ENV_VAR})"],
+    connPattern: ["工单号正则（默认 \\b[A-Z]{2,10}-\\d+\\b）", "Ticket regex (default \\b[A-Z]{2,10}-\\d+\\b)"],
+    connTool: ["查询工单的 MCP Tool 名称", "MCP tool name for ticket lookup"],
+    connArgsJSON: ["Tool 参数模板（JSON，使用 {{ticket}} 占位）", "Tool arguments template (JSON with {{ticket}})"],
+    connURLTemplate: ["工单跳转链接模板（可选，含 {{ticket}}）", "Ticket URL template (optional, with {{ticket}})"],
+    connEnabled: ["启用此连接器", "Enable connector"],
+    discoverTools: ["探测工具", "Discover tools"],
+    discovering: ["正在探测…", "Discovering…"],
+    discoveredTools: ["可用工具（点击自动填入）", "Available tools (click to fill)"],
+    testTicket: ["试查工单", "Test lookup"],
+    testing: ["查询中…", "Testing…"],
+    testTicketPlaceholder: ["输入工单号，如 CAWP-12345", "Ticket ID, e.g. ENG-1042"],
+    delete: ["删除", "Delete"],
+    enabled: ["已启用", "Enabled"],
+    disabled: ["已停用", "Disabled"],
+    repoConnector: ["仓库配置 · 在 Git 公共目录的 theworld/connectors.json 中编辑", "Repository connector · Edit theworld/connectors.json in the Git common directory"],
+    ticketContext: ["工单上下文", "Ticket context"],
+    refreshTickets: ["刷新工单", "Refresh tickets"],
+    fetchingTicket: ["正在从外部 MCP 拉取工单上下文…", "Fetching ticket context from external MCP…"],
+    openTicket: ["打开原工单 ↗", "Open ticket ↗"],
+    fullTicket: ["展开完整工单详情", "Show full ticket details"],
+    configureMCP: ["配置外部 MCP 获取上下文", "Configure external MCP"],
+    detectedTicket: ["检测到工单", "Detected ticket"],
+    retry: ["重试", "Retry"],
+    connectorSaved: ["外部 MCP 连接器已保存", "External MCP connector saved"],
+    connectorDeleted: ["连接器已删除", "Connector deleted"],
+    ticketsRefreshed: ["工单上下文已更新", "Ticket context updated"],
+    invalidJSON: ["Tool 参数模板必须是合法的 JSON 对象", "Arguments template must be a valid JSON object"],
+    invalidHeader: ["每行请求头需填写名称、冒号和值", "Enter each header as a name, a colon and a value"],
+  };
+  const explanations = {
+    "Follow the interface used by callers.": "从调用方使用的接口读起。",
+    "Read the changes to the stored data model.": "查看持久化数据结构的变化。",
+    "Follow the implementation that carries out the requested behavior.":
+      "沿着实现代码理解需求如何落地。",
+    "See how the change reaches the user interface.": "查看这项变更如何体现在界面上。",
+    "See how the project configures or builds this behavior.": "查看这项功能的配置与构建方式。",
+    "Read the cases that describe the expected behavior.": "通过测试用例理解预期行为。",
+    "Read the updated guidance for using the change.": "阅读此次改动对应的使用说明。",
+  };
+  const state = {
+    lang:
+      localStorage.getItem("theworld_lang") ||
+      (navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en"),
+    report: null,
+    history: {},
+    selected: null,
+    editing: null,
+    stops: [],
+    index: 0,
+    busy: false,
+    engine: localStorage.getItem("theworld_engine") || "",
+    fetchingTickets: new Set(),
+    attemptedTickets: new Set(),
+    ticketErrors: new Map(),
+    editingConnector: null,
+    discoveredTools: [],
+    testResult: null,
+    connectorBusy: false,
+  };
+  const tr = (key) => words[key]?.[state.lang === "zh" ? 0 : 1] ?? key;
+  const esc = (value) =>
+    String(value ?? "").replace(
+      /[&<>"']/g,
+      (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch],
+    );
+  const theme = () => state.report?.Themes?.find((t) => t.ID === state.selected);
+  const keyLabel = (key) =>
+    key === "Working tree" ? tr("working") : key === "Repository root" ? tr("root") : key;
+  const nlabel = (n, one, many) => `${n} ${tr(n === 1 ? one : many)}`;
+  const list = (items) =>
+    items?.length ? `<ul>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : "";
+  const agent = (name) =>
+    ({ codex: "Codex", claude: "Claude Code", antigravity: "Antigravity", api: "API" })[name] || name;
+  const file = (path) =>
+    theme()?.shared_files?.[path] || state.report.Files?.find((f) => f.Path === path);
+  const roles = {
+    "api-route": "contract",
+    "db-migration": "schema",
+    "backend-logic": "core",
+    "auth-security": "core",
+    "frontend-ui": "ui",
+    "config-infra": "config",
+    test: "test",
+    docs: "docs",
+  };
+  const role = (stop) => tr(stop.role || roles[file(stop.file)?.Layer] || "core");
+  const delta = (t) => `<span class="delta"><b>+${t.Added}</b> <i>−${t.Deleted}</i></span>`;
+  const opts = (values) =>
+    values.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
+  function when(value) {
+    const date = new Date(value);
+    if (!value || Number.isNaN(date.getTime())) return "";
+    return new Intl.DateTimeFormat(state.lang, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
   }
-
-  function renderRichText(s) {
-    // Strip markdown links [label](target) -> label, then escape HTML and render inline `code`.
-    const plain = String(s ?? "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-    return esc(plain).replace(/`([^`\n]{1,90})`/g, '<code class="inline-code">$1</code>');
+  function source(s) {
+    if (s?.Source?.startsWith("session:")) return agent(s.Source.slice(8));
+    if (s?.Source?.startsWith("ai-")) return agent(s.Source.slice(3));
+    return tr({ dossier: "notes", commit: "history", derived: "derived" }[s?.Source] || "missing");
   }
-
-  function showToast(msg) {
-    const t = $("toast");
-    t.textContent = msg;
-    t.classList.remove("hidden");
-    clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => t.classList.add("hidden"), 2400);
+  function narration(stop) {
+    const value = stop.why_look || "";
+    if (state.lang !== "zh") return value;
+    const prefix = Object.keys(explanations).find((p) => value.startsWith(p));
+    if (!prefix) return value;
+    return (
+      explanations[prefix] + value.slice(prefix.length).replace(/\b(added|removed|modified)\b/g, tr)
+    );
   }
-
-  function formatShortTime(iso) {
-    if (!iso) return "";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    if (
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate()
-    ) {
-      return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    }
-    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  function approachText(t) {
+    if (state.lang === "zh" && t.Approach.Source === "derived")
+      return t.Approach.Summary.replace(
+        /^(\d+) files changed across (\d+) layers\.$/,
+        "改动涉及 $2 个分层，共 $1 个文件。",
+      );
+    return t.Approach.Summary;
   }
-
-  function agentDisplayName(agent) {
-    if (agent === "codex") return "Codex";
-    if (agent === "claude") return "Claude Code";
-    if (agent === "antigravity") return "Antigravity";
-    return agent || "Agent";
+  function highlights(t) {
+    return (t.Approach.Highlights || []).map((point) =>
+      state.lang === "zh" && t.Approach.Source === "derived"
+        ? point.replace(
+            /^((?:API|Schema): )(added|removed|modified) /,
+            (_, prefix, change) => prefix + tr(change) + " ",
+          )
+        : point,
+    );
   }
-
-  function sourceLabel(src, prov, recordedBy, isVerify) {
-    if (src === "verify") return tr("srcVerify");
-    if (src === "ai-codex") return tr("srcAiCodex");
-    if (src === "ai-claude") return tr("srcAiClaude");
-    if (prov === "ai-draft" || src === "ai" || recordedBy === "ai-draft") return tr("srcAiDraft");
-    if (prov === "session" || (src && src.startsWith("session:"))) {
-      const agent = (src || "").split(":")[1] || "";
-      return tr("srcSession", agentDisplayName(agent), isVerify);
-    }
-    if (src === "dossier" || prov === "recorded") {
-      if (recordedBy === "verify") return tr("srcVerify");
-      return recordedBy === "human" ? tr("srcHuman") : tr("srcAgent");
-    }
-    if (src === "commit") return tr("srcCommit");
-    if (src === "tests") return tr("srcTests");
-    if (src === "gates") return tr("srcGates");
-    if (src === "derived" || prov === "inferred") return tr("srcDerived");
-    return tr("srcPending");
-  }
-
-  function themeDecision(t) {
-    return t.Decision || "pending";
-  }
-
-  function themeStatusMeta(t) {
-    const d = themeDecision(t);
-    const vs = (t.Verification && t.Verification.Status) || "unverified";
-    if (d === "approved") return { dot: "dot-ok", text: tr("stApproved") };
-    if (d === "changes") return { dot: "dot-err", text: tr("stChanges") };
-    if (vs === "failed") return { dot: "dot-err", text: tr("stFailed") };
-    if (vs === "partial") return { dot: "dot-warn", text: tr("stPartial") };
-    if (vs === "passed") return { dot: "dot-ok", text: tr("stPassed") };
-    return { dot: "dot-warn", text: tr("stUnverified") };
-  }
-
-  function verifyStatusMeta(vs) {
-    if (vs === "passed") return { dot: "dot-ok", text: tr("vPassed"), cls: "status-ok" };
-    if (vs === "partial") return { dot: "dot-warn", text: tr("stPartial"), cls: "status-warn" };
-    if (vs === "failed") return { dot: "dot-err", text: tr("stFailed"), cls: "status-err" };
-    return { dot: "dot-warn", text: tr("stUnverified"), cls: "status-warn" };
-  }
-
-  function themes() {
-    return (state.report && state.report.Themes) || [];
-  }
-
-  function filteredThemes() {
-    const q = state.search.trim().toLowerCase();
-    return themes().filter((t) => {
-      const d = themeDecision(t);
-      if (state.filterStatus !== "all" && d !== state.filterStatus) return false;
-      if (!q) return true;
-      const hay = [
-        t.Key,
-        t.Title,
-        t.Requirement && t.Requirement.Text,
-        t.Approach && t.Approach.Summary,
-        ...(t.Files || []),
-      ]
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(q);
+  function applyLanguage() {
+    document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+    document.title = "The World · " + tr("walkthrough");
+    document.querySelectorAll("[data-text]").forEach((el) => {
+      el.textContent = tr(el.dataset.text);
     });
+    document.querySelectorAll("[data-label]").forEach((el) => {
+      el.setAttribute("aria-label", tr(el.dataset.label));
+      el.title = tr(el.dataset.label);
+    });
+    $("lang").textContent = state.lang === "zh" ? "EN" : "中文";
+    $("connectorsLang").textContent = $("lang").textContent;
+    $("search").placeholder = tr("search");
   }
-
-  function selectedTheme() {
-    return themes().find((t) => (t.Key || t.ID) === state.selectedKey) || null;
-  }
-
-  function findFile(path) {
-    const files = (state.report && state.report.Files) || [];
-    return files.find((f) => f.Path === path) || null;
-  }
-
-  function themeCommitsHashes(t) {
-    return (t.Commits || []).map((c) => c.Hash).filter(Boolean);
-  }
-
-  function syncScopeControls() {
-    const opts = (state.report && state.report.Options) || {};
-    const sel = $("scopeSelect");
-    let value = "working";
-    if (opts.since === "today" && !opts.until) value = "today";
-    else if (opts.since === "7d" && !opts.until) value = "7d";
-    else if (opts.since === "30d" && !opts.until) value = "30d";
-    else if (opts.Commits > 0) value = `commits:${opts.Commits}`;
-    else if (opts.since || opts.until || opts.commit || opts.Base || opts.Head || opts.Staged) {
-      value = "custom";
-      let custom = sel.querySelector('option[value="custom"]');
-      if (!custom) {
-        custom = document.createElement("option");
-        custom.value = "custom";
-        sel.appendChild(custom);
-      }
-      custom.textContent = (state.report && state.report.Range) || tr("scopeCustom");
-    }
-    const presetOpt = sel.querySelector(`option[value="${CSS.escape(value)}"]`);
-    if (presetOpt) sel.value = value;
-    else if (value.startsWith("commits:")) {
-      let dyn = sel.querySelector(`option[value="${CSS.escape(value)}"]`);
-      if (!dyn) {
-        dyn = document.createElement("option");
-        dyn.value = value;
-        sel.appendChild(dyn);
-      }
-      dyn.textContent = tr("scopeCommits", opts.Commits);
-      sel.value = value;
-    }
-
-    const authorWrap = $("authorWrap");
-    const authorSel = $("authorSelect");
-    const authors = (state.history && state.history.Authors) || [];
-    if (authors.length > 1 || opts.author) {
-      authorWrap.classList.remove("hidden");
-      const current = opts.author || "";
-      const optionsHtml = [
-        `<option value="">${esc(tr("allAuthors"))}</option>`,
-        `<option value="me">${esc(tr("onlyMe"))}</option>`,
-        ...authors.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`),
-      ].join("");
-      authorSel.innerHTML = optionsHtml;
-      if (current && !Array.from(authorSel.options).some((o) => o.value === current)) {
-        const extra = document.createElement("option");
-        extra.value = current;
-        extra.textContent = current;
-        authorSel.appendChild(extra);
-      }
-      authorSel.value = current;
-    } else {
-      authorWrap.classList.add("hidden");
-    }
-  }
-
-  function renderHeader() {
-    const repo =
-      (state.history && state.history.RepoName) ||
-      ((state.report && state.report.Root) || "").split(/[\\/]/).filter(Boolean).pop() ||
-      "repository";
-    const branch = (state.history && state.history.Branch) || "";
-    $("repoMeta").innerHTML = `${esc(repo)}${branch ? `<span class="repo-branch">${esc(branch)}</span>` : ""}`;
-    syncScopeControls();
-  }
-
-  function renderFilters() {
-    const defs = [
-      ["all", tr("filterAll")],
-      ["pending", tr("filterPending")],
-      ["approved", tr("filterApproved")],
-      ["changes", tr("filterChanges")],
+  function scopeBar() {
+    const r = state.report,
+      o = r.Options || {};
+    const choices = [
+      ["working", tr("working")],
+      ["staged", tr("staged")],
+      ["today", tr("today")],
+      ["7d", tr("week")],
+      ["30d", tr("month")],
+      ["recent", tr("recent")],
     ];
-    $("statusFilters").innerHTML = defs
-      .map(([k, label]) => {
-        const active = state.filterStatus === k ? "active" : "";
-        return `<button type="button" data-filter="${k}" class="filter-tab ${active}">${esc(label)}</button>`;
-      })
-      .join("");
-    $("statusFilters")
-      .querySelectorAll("button")
-      .forEach((b) => {
-        b.onclick = () => {
-          state.filterStatus = b.dataset.filter;
-          render();
-        };
-      });
+    let active = "working";
+    if (
+      o.commit ||
+      o.Base ||
+      o.Head ||
+      o.until ||
+      (o.Commits && o.Commits !== 20) ||
+      (o.since && !["today", "7d", "30d"].includes(o.since))
+    ) {
+      active = "custom";
+      choices.push(["custom", r.Range]);
+    } else if (o.Staged) active = "staged";
+    else if (o.since) active = o.since;
+    else if (o.Commits) active = "recent";
+    $("scope").innerHTML = opts(choices);
+    $("scope").value = active;
+    const authors = [
+      ...new Set([...(state.history.Authors || []), o.author].filter((a) => a && a !== "me")),
+    ];
+    $("author").innerHTML = opts([["", tr("all")], ["me", tr("me")], ...authors.map((a) => [a, a])]);
+    $("author").value = o.author || "";
+    $("author").hidden = !o.since && !o.until && !o.author;
+    $("repo").textContent = [
+      state.history.RepoName || r.Root?.split(/[/\\]/).pop(),
+      state.history.Branch,
+    ]
+      .filter(Boolean)
+      .join(" / ");
+    const activeConns = (r.Connectors || []).filter((c) => c.enabled).length;
+    $("connectorsBtn").textContent = activeConns
+      ? `${tr("connectors")} · ${activeConns}`
+      : tr("connectors");
   }
-
-  function renderSidebar() {
-    const all = themes();
-    const list = filteredThemes();
-    const done = all.filter((t) => themeDecision(t) === "approved").length;
-    $("themeCountBadge").textContent = String(list.length);
-    $("progressSummary").textContent = tr("progressSummary", done, all.length);
-
-    if (!list.length) {
-      $("themeList").innerHTML = `
-        <div class="sidebar-empty">
-          <p>${esc(all.length ? tr("emptyFiltered") : tr("emptyScope"))}</p>
-          <button type="button" id="emptyScopeBtn" class="btn btn-outline">${esc(all.length ? tr("resetFilters") : tr("view7d"))}</button>
-        </div>`;
-      const btn = $("emptyScopeBtn");
-      if (btn) {
-        btn.onclick = () => {
-          if (all.length) {
-            state.filterStatus = "all";
-            state.search = "";
-            $("searchInput").value = "";
-            render();
-          } else {
-            refreshScope({ since: "7d" });
-          }
-        };
+  function canFetchTicket(id) {
+    return state.report?.FetchableTickets?.[id.toUpperCase()] === true;
+  }
+  function safeHTTPURL(u) {
+    return typeof u === "string" && /^https?:\/\//i.test(u.trim()) ? u.trim() : "";
+  }
+  function ticketContextBlock(t) {
+    const ids = t.TicketIDs || [];
+    const byID = new Map((t.tickets || []).map((tk) => [String(tk.id || "").toUpperCase(), tk]));
+    if (!ids.length && !byID.size) return "";
+    const allIDs = [...ids];
+    for (const tk of t.tickets || []) {
+      if (!allIDs.some((x) => x.toUpperCase() === String(tk.id || "").toUpperCase())) {
+        allIDs.push(tk.id);
       }
-      return;
     }
-
-    if (!list.some((t) => (t.Key || t.ID) === state.selectedKey)) {
-      state.selectedKey = list[0].Key || list[0].ID;
-      state.editingSection = null;
-    }
-
-    $("themeList").innerHTML = list
-      .map((t) => {
-        const key = t.Key || t.ID;
-        const active = key === state.selectedKey ? "active" : "";
-        const st = themeStatusMeta(t);
-        const missingReq = !(t.Requirement && t.Requirement.Text && t.Requirement.Text.trim());
-        const time = formatShortTime(t.UpdatedAt);
-        return `
-          <button type="button" data-key="${esc(key)}" class="theme-row ${active}">
-            <div class="theme-row-top">
-              <span class="theme-row-key">${esc(t.Key || t.Title)}</span>
-              <span class="theme-row-time">${esc(time)}</span>
+    const hasConnector = allIDs.some(canFetchTicket);
+    const anyFetching = allIDs.some((id) => state.fetchingTickets.has(id.toUpperCase()));
+    const cards = allIDs
+      .map((id) => {
+        const key = id.toUpperCase();
+        const tk = byID.get(key);
+        const conn = canFetchTicket(id);
+        const fetching = state.fetchingTickets.has(key);
+        const err = state.ticketErrors.get(key);
+        if (tk) {
+          const meta = [tk.status, tk.priority, tk.assignee].filter(Boolean);
+          const href = safeHTTPURL(tk.url);
+          const hasMore = tk.body && tk.body.trim() && tk.body.trim() !== (tk.summary || "").trim();
+          return `<div class="ticket-card">
+            <div class="ticket-head">
+              <code class="ticket-id">${esc(tk.id)}</code>
+              ${tk.title ? `<strong>${esc(tk.title)}</strong>` : ""}
+              ${meta.map((m) => `<span class="ticket-pill">${esc(m)}</span>`).join("")}
+              ${tk.connector_name ? `<span class="source">${esc(tk.connector_name)}</span>` : ""}
+              ${href ? `<a class="ticket-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(tr("openTicket"))}</a>` : ""}
             </div>
-            <div class="theme-row-title">${esc(t.Title || t.Key)}</div>
-            <div class="theme-row-meta">
-              <span class="dot ${st.dot}"></span>
-              <span>${esc(st.text)}</span>
-              ${missingReq ? `<span class="sep-dot">·</span><span>${esc(tr("missingReqBadge"))}</span>` : ""}
-            </div>
-          </button>`;
-      })
-      .join("");
-
-    $("themeList")
-      .querySelectorAll("button[data-key]")
-      .forEach((b) => {
-        b.onclick = () => {
-          state.selectedKey = b.dataset.key;
-          state.editingSection = null;
-          state.mobileDetail = true;
-          closeDrawer();
-          render();
-        };
-      });
-  }
-
-  function themeSubtitle(t) {
-    const parts = [];
-    if (t.Commits && t.Commits.length) parts.push(tr("commitsCount", t.Commits.length));
-    if (t.Files && t.Files.length) parts.push(tr("filesCount", t.Files.length));
-    if (t.Added || t.Deleted) parts.push(`+${t.Added || 0} / -${t.Deleted || 0}`);
-    return parts.join(" · ");
-  }
-
-  function buildContracts(t) {
-    const items = [];
-    (t.SchemaChanges || []).slice(0, 4).forEach((s) => {
-      items.push({ badge: "SQL", text: `${s.Change} ${s.Declaration}` });
-    });
-    (t.APIChanges || []).slice(0, 4).forEach((a) => {
-      items.push({ badge: "API", text: `${a.Change} ${a.Declaration}` });
-    });
-    return items;
-  }
-
-  function resolveTourStops(t) {
-    if (t.TourStops && t.TourStops.length) return t.TourStops;
-    return (t.Files || []).slice(0, 4).map((p) => ({
-      title: p.split("/").pop(),
-      file: p,
-      symbol: "",
-      why_look: tr("tourFallbackWhy"),
-    }));
-  }
-
-  function renderDossier() {
-    const ws = document.querySelector(".workspace");
-    ws.classList.toggle("mobile-detail", state.mobileDetail);
-
-    const t = selectedTheme();
-    if (!t) {
-      $("dossierRoot").innerHTML = `<div class="doc-empty">${esc(tr("docEmpty"))}</div>`;
-      return;
-    }
-
-    const req = t.Requirement || {};
-    const app = t.Approach || {};
-    const ver = t.Verification || {};
-    const decision = themeDecision(t);
-    const vm = verifyStatusMeta(ver.Status || "unverified");
-    const isEditing = (sec) => state.editingSection === sec;
-    const contracts = app.Source === "derived" ? [] : buildContracts(t);
-    const stops = resolveTourStops(t);
-    const gates = (state.report && state.report.Gates) || [];
-
-    // 1. Original Requirement body
-    const reqBody = isEditing("requirement")
-      ? `<form id="editForm" data-sec="requirement" class="edit-form">
-          <textarea name="requirement" rows="3" placeholder="${esc(tr("reqPlaceholder"))}" class="input-flat">${esc(req.Text || "")}</textarea>
-          <div class="edit-actions">
-            <button type="submit" class="btn btn-solid">${esc(tr("save"))}</button>
-            <button type="button" id="cancelEditBtn" class="btn btn-outline">${esc(tr("cancel"))}</button>
-          </div>
-        </form>`
-      : req.Text && req.Text.trim()
-        ? `<p class="prose">${renderRichText(localizeBackendText(req.Text))}</p>`
-        : `<div class="notice-row">
-            <span class="notice-text">${esc(tr("reqMissingNotice"))}</span>
-            <div class="notice-actions">
-              <button type="button" id="aiSynthBtn" class="btn btn-outline">${esc(tr("synthBtn"))}</button>
-              <button type="button" data-edit="requirement" class="btn btn-solid">${esc(tr("addRequirement"))}</button>
-            </div>
+            ${tk.summary ? `<p class="ticket-summary">${esc(tk.summary)}</p>` : ""}
+            ${err && conn ? `<span class="muted">${esc(err)}</span>` : ""}
+            ${hasMore ? `<details class="ticket-more"><summary>${esc(tr("fullTicket"))}</summary><pre class="ticket-body">${esc(tk.body)}</pre></details>` : ""}
           </div>`;
-
-    // 2. Modification Approach body
-    const approachSummary = app.Summary || "";
-    const bullets = app.Highlights || [];
-    const approachBody = isEditing("approach")
-      ? `<form id="editForm" data-sec="approach" class="edit-form">
-          <textarea name="approach" rows="3" placeholder="${esc(tr("appPlaceholder"))}" class="input-flat">${esc(approachSummary)}</textarea>
-          <textarea name="bullets" rows="4" placeholder="${esc(tr("appBulletsPlaceholder"))}" class="input-flat">${esc(bullets.join("\n"))}</textarea>
-          <div class="edit-actions">
-            <button type="submit" class="btn btn-solid">${esc(tr("save"))}</button>
-            <button type="button" id="cancelEditBtn" class="btn btn-outline">${esc(tr("cancel"))}</button>
-          </div>
-        </form>`
-      : `<div>
-          <p class="prose takeaway">${renderRichText(localizeBackendText(approachSummary))}</p>
-          ${bullets.length ? `
-            <ul class="bullet-list">
-              ${bullets.map((b) => `<li><span class="bullet-dash">—</span><span>${renderRichText(localizeBackendText(b))}</span></li>`).join("")}
-            </ul>` : ""}
-          ${contracts.length ? `
-            <div class="contract-strip">
-              ${contracts.map((c) => `
-                <span class="contract-item">
-                  <span class="contract-badge">${esc(c.badge)}</span>
-                  <span>${esc(c.text)}</span>
-                </span>`).join("")}
-            </div>` : ""}
+        }
+        if (fetching) {
+          return `<div class="ticket-card ticket-muted">
+            <code class="ticket-id">${esc(id)}</code>
+            <span class="muted">${esc(tr("fetchingTicket"))}</span>
+          </div>`;
+        }
+        if (err && conn) {
+          return `<div class="ticket-card ticket-muted">
+            <code class="ticket-id">${esc(id)}</code>
+            <span class="muted">${esc(err)}</span>
+            <button type="button" class="text-action" data-fetch-ticket="${esc(id)}">${esc(tr("retry"))}</button>
+          </div>`;
+        }
+        if (conn) {
+          return `<div class="ticket-card ticket-muted">
+            <code class="ticket-id">${esc(id)}</code>
+            <button type="button" class="text-action" data-fetch-ticket="${esc(id)}">${esc(tr("refreshTickets"))}</button>
+          </div>`;
+        }
+        return `<div class="ticket-card ticket-muted">
+          <span class="muted">${esc(tr("detectedTicket"))}</span>
+          <code class="ticket-id">${esc(id)}</code>
+          <button type="button" class="text-action" data-open-connectors>${esc(tr("configureMCP"))}</button>
         </div>`;
-
-    // 3. Verification Method & Results body
-    const sessionChecks = ver.session_checks || [];
-    const status = ver.Status || "unverified";
-    const verdict = {
-      passed: tr("verdictPassed"),
-      failed: tr("verdictFailed"),
-      partial: tr("verdictPartial"),
-      unverified: tr("verdictUnverified"),
-    };
-    const commands = ver.test_commands || [];
-    const functions = (ver.TestsTouched || []).filter(x => /^Test\w*$/.test(x));
-    const checks = ver.Source === "gates" ? gates.map(g => ({command:g.Name,status:g.Status,output:g.Log})) : sessionChecks;
-    const verResultText = localizeBackendText(ver.Result || "");
-    const verMethodText = localizeBackendText(ver.Method || "");
-    const verUncoveredText = localizeBackendText(ver.Uncovered || "");
-    const verifyBody = isEditing("verification")
-      ? `<form id="editForm" data-sec="verification" class="edit-form">
-          <div class="select-wrap align-start">
-            <select name="verification_status">
-              <option value="passed" ${ver.Status === "passed" ? "selected" : ""}>${esc(tr("verOptPassed"))}</option>
-              <option value="partial" ${ver.Status === "partial" ? "selected" : ""}>${esc(tr("verOptPartial"))}</option>
-              <option value="failed" ${ver.Status === "failed" ? "selected" : ""}>${esc(tr("verOptFailed"))}</option>
-              <option value="unverified" ${!ver.Status || ver.Status === "unverified" ? "selected" : ""}>${esc(tr("verOptUnverified"))}</option>
-            </select>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-          </div>
-          <textarea name="verification_method" rows="2" placeholder="${esc(tr("verMethodPlaceholder"))}" class="input-flat">${esc(ver.Method || "")}</textarea>
-          <textarea name="verification_result" rows="2" placeholder="${esc(tr("verResultPlaceholder"))}" class="input-flat">${esc(ver.Result || "")}</textarea>
-          <textarea name="uncovered" rows="2" placeholder="${esc(tr("verUncoveredPlaceholder"))}" class="input-flat">${esc(ver.Uncovered || "")}</textarea>
-          <div class="edit-actions">
-            <button type="submit" class="btn btn-solid">${esc(tr("save"))}</button>
-            <button type="button" id="cancelEditBtn" class="btn btn-outline">${esc(tr("cancel"))}</button>
-          </div>
-        </form>`
-      : `<div class="verdict verdict-${esc(status)}">
-          <div><strong>${esc(verdict[status])}</strong>${verResultText ? `<p>${esc(verResultText)}</p>` : ""}
-          ${verUncoveredText ? `<p>${esc(tr("uncoveredPrefix"))}${esc(verUncoveredText)}</p>` : ""}</div>
-          <div class="notice-actions"><button id="runGatesBtn" class="btn btn-solid">${esc(status !== "unverified" ? tr("rerun") : commands.length ? tr("runThemeTests") : tr("runLocalGates"))}</button>
-          <button data-edit="verification" class="btn btn-outline">${esc(tr("recordVerify"))}</button></div></div>
-          ${verMethodText && (!checks.length || !commands.includes(ver.Method) && ver.Method !== commands.join("\n")) ? `<p class="test-plan">${esc(verMethodText)}</p>` : ""}
-          ${status === "unverified" ? commands.map(c => `<pre class="command-preview">${esc(c)}</pre>`).join("") : ""}
-          ${functions.length ? `<p class="tests-line">${functions.slice(0,6).map(esc).join(" · ")} ${functions.length>6 ? esc(tr("moreTests", functions.length-6)) : ""}</p>` : ""}
-          ${checks.map(c => `<div class="check-entry"><div class="check-heading"><strong class="${c.status==="passed"?"gate-mark-ok":"gate-mark-err"}">${c.status==="passed"?"✓ PASS":"✕ FAIL"}</strong> <code>${esc(c.command)}</code> <span class="gate-ms">${c.duration_ms != null ? esc(c.duration_ms)+" ms" : ""}</span></div>
-          ${c.output ? `<pre class="check-log">${esc(c.output.trim().split("\n").slice(-8).join("\n"))}</pre>` : ""}</div>`).join("")}`;
-
-    const commits = t.Commits || [];
-    const files = t.Files || [];
-    const updatedText = formatShortTime(t.UpdatedAt);
-
-    $("dossierRoot").innerHTML = `
-      <div class="mobile-back">
-        <button type="button" id="backToListBtn" class="link-btn">${esc(tr("backToList"))}</button>
+      })
+      .join("");
+    return `<div class="ticket-block">
+      <div class="ticket-block-head">
+        <h3>${esc(tr("ticketContext"))}</h3>
+        ${hasConnector ? `<button type="button" class="text-action" data-refresh-tickets ${anyFetching ? "disabled" : ""}>${esc(anyFetching ? tr("testing") : tr("refreshTickets"))}</button>` : ""}
       </div>
-
-      <header class="doc-head">
-        <div class="doc-head-bar">
-          <div class="doc-meta">
-            <span class="doc-key">${esc(t.Key || t.Title)}</span>
-            <span class="sep">/</span>
-            <span class="status-inline ${vm.cls}">
-              <span class="dot ${vm.dot}"></span>
-              <span>${esc(vm.text)}</span>
-            </span>
-            ${updatedText ? `<span class="sep-dot">·</span><span class="tabular">${esc(updatedText)}</span>` : ""}
-          </div>
-
-          <div class="doc-decisions">
-            ${$("synthControlsTemplate").innerHTML}
-            <button type="button" data-decide="approved" class="btn ${decision === "approved" ? "btn-solid" : "btn-outline"}">
-              <span class="dot ${decision === "approved" ? "dot-ok-light" : "dot-ok"}"></span>
-              <span>${esc(tr("approve"))}</span>
-            </button>
-            <button type="button" data-decide="changes" class="btn ${decision === "changes" ? "btn-solid" : "btn-outline"}">
-              <span class="dot ${decision === "changes" ? "dot-err-light" : "dot-err"}"></span>
-              <span>${esc(tr("requestChanges"))}</span>
-            </button>
-            ${decision !== "pending" ? `<button type="button" data-decide="pending" class="btn btn-ghost">${esc(tr("resetDecision"))}</button>` : ""}
-          </div>
-        </div>
-
-        <h1 class="doc-title">${esc(t.Title || t.Key)}</h1>
-        ${themeSubtitle(t) ? `<p class="doc-tldr">${esc(themeSubtitle(t))}</p>` : ""}
-      </header>
-
-      <section class="doc-section">
-        <div class="sec-head">
-          <div class="sec-head-left">
-            <h2>${esc(tr("secRequirement"))}</h2>
-            <span class="sec-source">${esc(sourceLabel(req.Source, req.Provenance, t.RecordedBy))}</span>
-          </div>
-          <div class="sec-head-actions">
-            ${!isEditing("requirement") ? `<button type="button" data-edit="requirement" class="link-btn">${esc(tr("edit"))}</button>` : ""}
-          </div>
-        </div>
-        ${reqBody}
-      </section>
-
-      <section class="doc-section">
-        <div class="sec-head">
-          <div class="sec-head-left">
-            <h2>${esc(tr("secApproach"))}</h2>
-            <span class="sec-source">${esc(sourceLabel(app.Source, app.Provenance, t.RecordedBy))}</span>
-          </div>
-          <div class="sec-head-actions">
-            ${!isEditing("approach") ? `<button type="button" data-edit="approach" class="link-btn">${esc(tr("edit"))}</button>` : ""}
-          </div>
-        </div>
-        ${approachBody}
-      </section>
-
-      <section class="doc-section">
-        <div class="sec-head">
-          <div class="sec-head-left">
-            <h2>${esc(tr("secVerification"))}</h2>
-            <span class="sec-source">${esc(sourceLabel(ver.Source, ver.Provenance, t.RecordedBy, true))}</span>
-          </div>
-          <div class="sec-head-actions">
-          </div>
-        </div>
-        ${verifyBody}
-      </section>
-
-      <section class="doc-section">
-        <div class="sec-head">
-          <div class="sec-head-left">
-            <h2>${esc(tr("secTour"))}</h2>
-            <span class="sec-source">${esc(tr("tourCount", stops.length))}</span>
-          </div>
-        </div>
-        ${stops.length ? `
-          <div class="tour-list">
-            ${stops.map((s, idx) => `
-              <button type="button" data-tour="${idx}" class="tour-row">
-                <span class="tour-idx">${idx + 1}.</span>
-                <div class="tour-content">
-                  <div class="tour-title">${esc(localizeBackendText(s.title || s.file))}</div>
-                  ${s.why_look ? `<p class="tour-why">${esc(localizeBackendText(s.why_look))}</p>` : ""}
-                  <div class="tour-file">${esc(s.file)}${s.symbol ? ` · ${esc(s.symbol)}` : ""}</div>
-                </div>
-                <span class="tour-cta">${esc(tr("tourCta"))}</span>
-              </button>`).join("")}
-          </div>` : `<p class="muted-note">${esc(tr("tourEmpty"))}</p>`}
-      </section>
-
-      ${(t.sessions && t.sessions.length) ? `
-        <div class="session-footer">
-          <span class="session-footer-label">${esc(tr("sessionFooterLabel"))}</span>
-          <span class="sep-dot">·</span>
-          <span>${t.sessions.map((s) => {
-            const ids = [s.session_id, s.turn_id].filter(Boolean);
-            const ref = [s.session_id?.slice(0, 8), s.turn_id?.slice(-8)].filter(Boolean).join(" / ");
-            return `${esc(agentDisplayName(s.agent))}${s.timestamp ? ` (${esc(formatShortTime(s.timestamp))})` : ""} <span class="mono" title="${esc(ids.join(" / "))}">${esc(ref)}</span>`;
-          }).join(" · ")}</span>
-        </div>` : ""}
-
-      <details class="git-footer">
-        <summary>
-          <svg class="summary-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
-          <span>${esc(tr("gitIndexSummary", commits.length, files.length, t.Added || 0, t.Deleted || 0))}</span>
-        </summary>
-        ${commits.length ? `
-          <div class="git-index-block">
-            ${commits.map((c) => `
-              <div class="git-commit-row">
-                <span class="git-hash">${esc((c.Hash || "").slice(0, 8))}</span>
-                <span class="git-subj">${esc(c.Subject)}</span>
-                <span class="git-who">${esc(c.Author)} · ${esc(String(c.Date || "").slice(0, 10))}</span>
-              </div>`).join("")}
-          </div>` : ""}
-        ${files.length ? `
-          <div class="git-files-list">
-            ${files.map((p) => `<button type="button" data-open-file="${esc(p)}" class="file-chip">${esc(p)}</button>`).join("")}
-          </div>` : ""}
-      </details>
-    `;
-
-    bindDossierEvents(t, stops);
+      ${cards}
+    </div>`;
   }
-
-  function bindDossierEvents(t, stops) {
-    const back = $("backToListBtn");
-    if (back) {
-      back.onclick = () => {
-        state.mobileDetail = false;
-        renderDossier();
-      };
-    }
-
-    $("dossierRoot")
-      .querySelectorAll("[data-decide]")
-      .forEach((b) => {
-        b.onclick = () => saveDossierPatch(t, { decision: b.dataset.decide }, b.dataset.decide === "approved" ? tr("toastApproved", t.Key) : b.dataset.decide === "changes" ? tr("toastChanges", t.Key) : tr("toastReset"));
-      });
-
-    $("dossierRoot")
-      .querySelectorAll("[data-edit]")
-      .forEach((b) => {
-        b.onclick = () => {
-          state.editingSection = b.dataset.edit;
-          renderDossier();
-        };
-      });
-
-    const selector = $("synthEngineSelect");
-    const engines = ((state.report && state.report.SynthEngines) || []).filter((e) => e.available);
-    $("synthThemeBtn").textContent = (t.RecordedBy || "").startsWith("ai-") ? tr("resynthBtn") : tr("synthBtn");
-    if (selector) {
-      if (engines.length) {
-        selector.replaceChildren(...engines.map((e) => new Option(e.label, e.id)));
-        const saved = localStorage.getItem("theworld_synth_engine");
-        if (engines.some((e) => e.id === saved)) selector.value = saved;
-        selector.onchange = () => localStorage.setItem("theworld_synth_engine", selector.value);
-      } else {
-        (selector.parentElement || selector).remove();
-      }
-    }
-    for (const id of ["synthThemeBtn", "aiSynthBtn"]) {
-      if ($(id)) $(id).onclick = () => synthesizeTheme(t, $("synthThemeBtn"));
-    }
-
-    const gateBtn = $("runGatesBtn");
-    if (gateBtn) {
-      gateBtn.onclick = () => runGates(gateBtn, t.Verification?.test_commands?.length ? t.Key : "");
-    }
-
-    const form = $("editForm");
-    if (form) {
-      $("cancelEditBtn").onclick = () => {
-        state.editingSection = null;
-        renderDossier();
-      };
-      form.onsubmit = async (e) => {
-        e.preventDefault();
-        const sec = form.dataset.sec;
-        const fd = new FormData(form);
-        const patch = {};
-        const clear = [];
-        if (sec === "requirement") {
-          const val = String(fd.get("requirement") || "").trim();
-          patch.requirement = val;
-          if (!val) clear.push("requirement");
-        } else if (sec === "approach") {
-          const summary = String(fd.get("approach") || "").trim();
-          const bullets = String(fd.get("bullets") || "")
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean);
-          patch.approach = summary;
-          patch.approach_bullets = bullets;
-          if (!summary) clear.push("approach");
-          if (!bullets.length) clear.push("approach_bullets");
-        } else if (sec === "verification") {
-          const status = String(fd.get("verification_status") || "unverified");
-          const method = String(fd.get("verification_method") || "").trim();
-          const result = String(fd.get("verification_result") || "").trim();
-          const uncovered = String(fd.get("uncovered") || "").trim();
-          patch.verification_status = status;
-          patch.verification_method = method;
-          patch.verification_result = result;
-          patch.uncovered = uncovered;
-          if (!method) clear.push("verification_method");
-          if (!result) clear.push("verification_result");
-          if (!uncovered) clear.push("uncovered");
-        }
-        if (clear.length) patch.clear_fields = clear;
-        const ok = await saveDossierPatch(t, patch, tr("toastSaved"));
-        if (ok) {
-          state.editingSection = null;
-          render();
-        }
-      };
-    }
-
-    $("dossierRoot")
-      .querySelectorAll("[data-tour]")
-      .forEach((b) => {
-        b.onclick = () => openDrawer(stops, Number(b.dataset.tour));
-      });
-
-    $("dossierRoot")
-      .querySelectorAll("[data-open-file]")
-      .forEach((b) => {
-        b.onclick = () => {
-          const p = b.dataset.openFile;
-          const idx = stops.findIndex((s) => s.file === p);
-          if (idx >= 0) {
-            openDrawer(stops, idx);
-            return;
-          }
-          const single = [{ title: p.split("/").pop(), file: p, symbol: "", why_look: tr("tourIndexWhy") }];
-          openDrawer(single, 0);
-        };
-      });
+  function redrawTickets() {
+    const block = document.querySelector(".ticket-block");
+    if (block && theme()) block.outerHTML = ticketContextBlock(theme());
   }
-
-  function parseUnifiedDiff(raw) {
-    if (!raw || !raw.trim()) return [];
-    const lines = raw.split("\n");
-    const out = [];
-    let oldN = 0;
-    let newN = 0;
-    const hunkRe = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
-    for (const line of lines) {
-      if (
-        line.startsWith("diff --git ") ||
-        line.startsWith("index ") ||
-        line.startsWith("--- ") ||
-        line.startsWith("+++ ") ||
-        line.startsWith("new file mode") ||
-        line.startsWith("deleted file mode")
-      ) {
-        continue;
+  async function fetchTickets(ids, force) {
+    const attempts = state.attemptedTickets;
+    const clean = [];
+    for (const id of ids) {
+      const key = id.toUpperCase();
+      if (!canFetchTicket(id) || state.fetchingTickets.has(key) || (!force && attempts.has(key))) continue;
+      clean.push(id);
+      state.fetchingTickets.add(key);
+      attempts.add(key);
+      state.ticketErrors.delete(key);
+    }
+    if (!clean.length) return;
+    redrawTickets();
+    try {
+      const res = await request("/api/tickets/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Theworld-Action": "fetch-tickets" },
+        body: JSON.stringify({ ids: clean, force: Boolean(force) }),
+      });
+      if (attempts !== state.attemptedTickets) return;
+      const updated = new Map();
+      for (const item of res.fetched || []) {
+        const key = item.id.toUpperCase();
+        if (item.error) state.ticketErrors.set(key, item.error);
+        else {
+          updated.set(key, item);
+          attempts.delete(key);
+        }
       }
-      const hm = hunkRe.exec(line);
-      if (hm) {
-        oldN = Number(hm[1]);
-        newN = Number(hm[2]);
-        out.push({ kind: "hunk", text: line });
-        continue;
+      // The user may have changed scope or started editing during the request.
+      for (const t of state.report.Themes || []) {
+        const cached = new Map((t.tickets || []).map((tk) => [tk.id.toUpperCase(), tk]));
+        t.tickets = (t.TicketIDs || []).map((id) => updated.get(id.toUpperCase()) || cached.get(id.toUpperCase())).filter(Boolean);
       }
-      if (line.startsWith("+")) {
-        out.push({ kind: "add", old: "", nw: newN++, mark: "+", text: line.slice(1) });
-      } else if (line.startsWith("-")) {
-        out.push({ kind: "del", old: oldN++, nw: "", mark: "-", text: line.slice(1) });
-      } else if (line.startsWith(" ")) {
-        out.push({ kind: "ctx", old: oldN++, nw: newN++, mark: " ", text: line.slice(1) });
-      } else if (line.startsWith("\\")) {
-        out.push({ kind: "ctx", old: "", nw: "", mark: " ", text: line });
+      if (force) notice(tr(updated.size === clean.length ? "ticketsRefreshed" : "failed"));
+    } catch (err) {
+      if (attempts !== state.attemptedTickets) return;
+      for (const id of clean) state.ticketErrors.set(id.toUpperCase(), err.message);
+      if (force) notice(`${tr("failed")} · ${err.message}`);
+    } finally {
+      for (const id of clean) state.fetchingTickets.delete(id.toUpperCase());
+      redrawTickets();
+      if (attempts !== state.attemptedTickets) maybeAutoFetchTickets(theme());
+    }
+  }
+  function maybeAutoFetchTickets(t) {
+    if (!t || !t.TicketIDs?.length) return;
+    const cached = new Set((t.tickets || []).map((tk) => String(tk.id || "").toUpperCase()));
+    const missing = t.TicketIDs.filter((id) => !cached.has(id.toUpperCase()));
+    if (missing.length) fetchTickets(missing, false);
+  }
+  function sidebar() {
+    const all = state.report.Themes || [],
+      search = $("search").value.trim().toLowerCase();
+    const shown = all.filter((t) =>
+      [keyLabel(t.Key), t.Key, t.Title].join(" ").toLowerCase().includes(search),
+    );
+    if (!shown.some((t) => t.ID === state.selected)) {
+      state.selected = shown[0]?.ID;
+      state.editing = null;
+    }
+    $("count").textContent = shown.length;
+    $("themes").innerHTML =
+      shown
+        .map((t) => {
+          const turns = t.turns || [];
+          const agents = [...new Set(turns.map((turn) => agent(turn.agent)))].join(" / ");
+          return `<button class="theme" data-id="${esc(t.ID)}" aria-current="${t.ID === state.selected}">
+        <span class="meta">${esc(keyLabel(t.Key))} · ${esc(when(t.UpdatedAt || state.report.CapturedAt) || tr("untimed"))}</span>
+        <strong>${esc(keyLabel(t.Title))}</strong>
+        <span class="stats">${nlabel(t.Files?.length || 0, "file", "files")} ${delta(t)}</span>
+        ${turns.length ? `<span class="agent">${esc(agents)} · ${nlabel(turns.length, "turn", "turns")}</span>` : ""}
+      </button>`;
+        })
+        .join("") || `<p class="muted">${tr(search ? "noMatch" : "empty")}</p>`;
+  }
+  function chips(paths) {
+    return (paths || [])
+      .map((p) => `<button class="chip" data-file="${esc(p)}"><code>${esc(p)}</code></button>`)
+      .join("");
+  }
+  function commands(logs) {
+    if (!logs?.length) return "";
+    return `<details class="logs"><summary>${tr("logs")} <small>${logs.length}</small></summary>${logs
+      .map(
+        (run) => `<div class="run">
+      <small>${esc(when(run.timestamp))}${run.duration_ms ? ` · ${run.duration_ms} ms` : ""}</small>
+      <pre>${esc(run.command)}</pre>${run.output ? `<p>${esc(run.output)}</p>` : ""}</div>`,
+      )
+      .join("")}</details>`;
+  }
+  function turnTimeline(turns) {
+    if (!turns?.length) return "";
+    return `<section><h2>${tr("timeline")}</h2><ol class="timeline">${turns
+      .map(
+        (turn, i) => `<li data-turn="${i}">
+      <div class="turn-meta"><strong>${esc(agent(turn.agent))}</strong> <time>${esc(when(turn.timestamp))}</time>
+        <code>${esc(turn.turn_id || `${tr("turn")} ${i + 1}`)}</code>${turn.branch ? `<code>${esc(turn.branch)}</code>` : ""}</div>
+      <h3>${tr("from")}</h3><p>${esc(turn.prompt || tr("noInput"))}</p>
+      <h3>${tr("thinking")}</h3><p>${esc(turn.summary || tr("noSummary"))}</p>${list(turn.summary_bullets)}
+      ${turn.files?.length ? `<h3>${tr("changed")}</h3><div class="chips">${chips(turn.files)}</div>` : ""}${commands(turn.checks)}
+      </li>`,
+      )
+      .join("")}</ol></section>`;
+  }
+  function textSection(t, field) {
+    const isInput = field === "requirement",
+      section = isInput ? t.Requirement : t.Approach;
+    const value = isInput ? section.Text : approachText(t);
+    const label = tr(isInput ? "input" : "approach");
+    const edit = state.editing === field;
+    const heading = `<div class="section-head"><h2>${label}</h2><span class="source">${esc(source(section))}</span>
+      ${edit ? "" : `<button class="text-action" data-edit="${field}">${tr("edit")}</button>`}</div>`;
+    if (edit)
+      return `<section>${heading}<form id="inline" data-field="${field}"><textarea aria-label="${label}" name="body" rows="4">${esc(value)}</textarea>
+      ${isInput ? "" : `<label>${tr("bullets")}<textarea name="bullets" rows="4">${esc(highlights(t).join("\n"))}</textarea></label>`}
+      <div class="actions"><button type="button" data-cancel>${tr("cancel")}</button><button class="primary">${tr("save")}</button></div></form></section>`;
+    const surfaces = [
+      ["API", t.APIChanges],
+      ["SQL", t.SchemaChanges],
+    ]
+      .flatMap(([name, items]) =>
+        (items || []).map(
+          (v) =>
+            `<button class="contract" data-file="${esc(v.File)}">${name} · ${esc(tr(v.Change))} <code>${esc(v.Declaration)}</code></button>`,
+        ),
+      )
+      .join("");
+    return `<section>${heading}<p>${esc(value || tr(isInput ? "noInput" : "noSummary"))}</p>
+      ${isInput ? ticketContextBlock(t) : list(highlights(t)) + `<div class="chips">${surfaces}</div>`}</section>`;
+  }
+  function documentView() {
+    const t = theme();
+    $("copy").disabled = !t;
+    if (!t) {
+      $("document").innerHTML =
+        `<h1>${tr($("search").value ? "noMatch" : "empty")}</h1><p>${tr("emptyHint")}</p>`;
+      return;
+    }
+    const engines = (state.report.SynthEngines || []).filter((e) => e.available);
+    const stops = t.TourStops || [];
+    $("document").innerHTML =
+      `<header class="hero"><div class="meta">${esc(keyLabel(t.Key))} · ${esc(when(t.UpdatedAt || state.report.CapturedAt) || tr("untimed"))}</div>
+      <h1>${esc(keyLabel(t.Title))}</h1><div class="hero-foot"><span class="stats">${nlabel(t.Commits?.length || 0, "commit", "commits")} · ${nlabel(t.Files?.length || 0, "file", "files")} ${delta(t)}</span>
+      <div class="synth"><label for="engine">${tr("engine")}</label><select id="engine">${opts(engines.length ? engines.map((e) => [e.id, e.label]) : [["", tr("noEngine")]])}</select>
+      <button id="generate" class="primary" ${engines.length ? "" : "disabled"}>${tr("generate")}</button></div></div></header>
+      ${textSection(t, "requirement")}${textSection(t, "approach")}
+      <section><h2>${tr("outputs")}</h2><ol class="stops">${stops
+        .map(
+          (s, i) => `<li><button class="stop" data-stop="${i}">
+        <span class="number">${i + 1}</span><span class="stop-copy"><span class="role">${esc(role(s))}</span><strong>${esc(s.title || s.file)}</strong>
+        <span>${esc(narration(s))}</span><code>${esc(s.file)}${s.symbol ? " · " + esc(s.symbol) : ""}</code></span><span aria-hidden="true">→</span></button></li>`,
+        )
+        .join("")}</ol>
+      ${stops.length ? "" : `<p class="muted">${tr("noStops")}</p>`}</section>
+      ${turnTimeline(t.turns)}
+      <footer><details><summary>${tr("index")}</summary>${(t.Commits || [])
+        .map(
+          (
+            c,
+          ) => `<div class="commit" data-commit="${esc(c.Hash)}"><code>${esc(c.Hash.slice(0, 10))}</code>
+        <strong>${esc(c.Subject)}</strong><small>${esc(c.Author)} · ${esc(when(c.Date))}</small>${c.Body ? `<p>${esc(c.Body)}</p>` : ""}<div class="chips">${chips(c.Files)}</div></div>`,
+        )
+        .join("")}
+        <div class="chips">${chips(t.Files)}</div></details>${commands(t.run_logs)}</footer>`;
+    if (engines.some((e) => e.id === state.engine)) $("engine").value = state.engine;
+    $("engine").disabled = !engines.length;
+    maybeAutoFetchTickets(t);
+  }
+  function render() {
+    applyLanguage();
+    $("connectorsBtn").disabled = !state.report;
+    if (!state.report) {
+      $("document").textContent = tr("loading");
+      return;
+    }
+    scopeBar();
+    sidebar();
+    documentView();
+    if ($("drawer").open) drawStop();
+  }
+  function diffBlock(f, caption) {
+    if (!f) return `<p>${tr("missingDiff")}</p>`;
+    const lines = (f.Diff || "")
+      .trimEnd()
+      .split("\n")
+      .map((line) => {
+        const type = line.startsWith("@@")
+          ? "hunk"
+          : line.startsWith("+") && !line.startsWith("+++")
+            ? "add"
+            : line.startsWith("-") && !line.startsWith("---")
+              ? "del"
+              : "";
+        return `<span class="${type}">${esc(line)}\n</span>`;
+      })
+      .join("");
+    return `<h3>${esc(caption)} ${delta(f)}</h3>
+      ${f.Symbols?.length ? `<p class="symbol-list">${tr("symbols")} · ${f.Symbols.map((sym) => `<code>${esc(sym.Name)} (${esc(tr(sym.Change))})</code>`).join(" · ")}</p>` : ""}
+      ${f.Diff && !f.Binary ? `<pre class="diff">${lines}</pre>` : `<p>${tr(f.Binary ? "binary" : "noDiff")}</p>`}`;
+  }
+  function drawStop() {
+    const s = state.stops[state.index];
+    $("position").textContent = `${tr("stop")} ${state.index + 1} / ${state.stops.length} · ${role(s)}`;
+    $("drawerTitle").textContent = s.title || s.file;
+    $("prev").disabled = state.index === 0;
+    $("next").disabled = state.index === state.stops.length - 1;
+    const content = s.loading
+      ? `<p>${tr("loading")}</p>`
+      : s.patches?.length
+        ? s.patches.map((p) => diffBlock(p.file, `${tr("history")} · ${p.hash.slice(0, 10)}`)).join("")
+        : diffBlock(file(s.file), tr("scopeDiff"));
+    $("code").innerHTML =
+      `<p>${esc(narration(s))}</p><div class="diff-meta"><code>${esc(s.file)}</code></div>${content}`;
+    $("code").scrollTop = 0;
+  }
+  async function loadPatches(stop) {
+    const themeID = theme().ID;
+    stop.loading = true;
+    try {
+      const patches = await Promise.all(
+        stop.commits.map(async (hash) => {
+          const query = new URLSearchParams({ theme: themeID, commit: hash, file: stop.file });
+          const res = await fetch("/api/commit-file?" + query);
+          if (!res.ok || res.status === 204) return null;
+          return { hash, file: await res.json() };
+        }),
+      );
+      stop.patches = patches.filter(Boolean);
+    } catch {
+      stop.patches = [];
+    } finally {
+      stop.loading = false;
+      if ($("drawer").open && state.stops[state.index] === stop) drawStop();
+    }
+  }
+  function openStop(stops, index) {
+    state.stops = stops;
+    state.index = index;
+    const stop = stops[index];
+    if (stop.commits?.length && !stop.patches && !stop.loading) loadPatches(stop);
+    drawStop();
+    if (!$("drawer").open) $("drawer").showModal();
+  }
+  function step(offset) {
+    const next = state.index + offset;
+    if (next >= 0 && next < state.stops.length) openStop(state.stops, next);
+  }
+  let noticeTimer;
+  function notice(message) {
+    ($("connectorsDialog").open ? $("connectorsDialog") : document.body).append($("notice"));
+    $("notice").textContent = message;
+    $("notice").hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      $("notice").hidden = true;
+    }, 5000);
+  }
+  async function request(url, options) {
+    const res = await fetch(url, options);
+    if (!res.ok) throw new Error((await res.text()).trim() || String(res.status));
+    return res.json();
+  }
+  async function update(url, action, payload, onSuccess) {
+    if (state.busy) return;
+    state.busy = true;
+    document.querySelector(".workspace").inert = true;
+    $("scope").disabled = $("author").disabled = $("refresh").disabled = $("lang").disabled = true;
+    if (action === "synthesize") $("generate").textContent = tr("busy");
+    try {
+      state.report = await request(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Theworld-Action": action },
+        body: JSON.stringify(payload),
+      });
+      state.editing = null;
+      if (action === "refresh") state.attemptedTickets.clear();
+      onSuccess?.();
+      render();
+      notice(tr(action === "refresh" ? "loaded" : "saved"));
+    } catch (err) {
+      scopeBar();
+      if ($("generate")) $("generate").textContent = tr("generate");
+      notice(`${tr("failed")} · ${err.message}`);
+    } finally {
+      document.querySelector(".workspace").inert = false;
+      $("scope").disabled = $("author").disabled = $("refresh").disabled = $("lang").disabled = false;
+      state.busy = false;
+    }
+  }
+  $("themes").onclick = (e) => {
+    const button = e.target.closest("[data-id]");
+    if (!button) return;
+    state.selected = button.dataset.id;
+    state.editing = null;
+    sidebar();
+    documentView();
+    $("main").scrollTop = 0;
+  };
+  $("document").onclick = (e) => {
+    const button = e.target.closest("button");
+    if (!button) return;
+    const t = theme(),
+      d = button.dataset;
+    if ("stop" in d) openStop(t.TourStops, Number(d.stop));
+    if ("file" in d) {
+      const paths = [...button.closest(".chips").querySelectorAll("[data-file]")].map(
+        (el) => el.dataset.file,
+      );
+      const turnIndex = button.closest("[data-turn]")?.dataset.turn;
+      const commit = button.closest("[data-commit]")?.dataset.commit;
+      const commits = commit ? [commit] : t.turns?.[turnIndex]?.commits;
+      const stops = paths.map((p) => ({ ...t.TourStops?.find((s) => s.file === p), file: p, commits }));
+      openStop(stops, paths.indexOf(d.file));
+    }
+    if (d.edit || "cancel" in d) {
+      state.editing = d.edit || null;
+      documentView();
+      $("inline")?.elements.body.focus();
+    }
+    if (button.id === "generate")
+      update("/api/themes/synthesize", "synthesize", {
+        id: t.ID,
+        engine: $("engine").value,
+        language: state.lang,
+      });
+    if ("refreshTickets" in d && t?.TicketIDs?.length) fetchTickets(t.TicketIDs, true);
+    if ("fetchTicket" in d) fetchTickets([d.fetchTicket], true);
+    if ("openConnectors" in d) openConnectorsDialog();
+  };
+  $("document").onchange = (e) => {
+    if (e.target.id === "engine") {
+      state.engine = e.target.value;
+      localStorage.setItem("theworld_engine", state.engine);
+    }
+  };
+  $("document").onsubmit = (e) => {
+    e.preventDefault();
+    const t = theme(),
+      form = e.target,
+      field = form.dataset.field;
+    const patch = {
+      key: t.RecordedBy ? t.RecordKey : t.Key,
+      theme: t.Title,
+      files: t.Files,
+      commits: t.Commits?.map((c) => c.Hash),
+      [field]: form.elements.body.value.trim(),
+      clear_fields: [],
+    };
+    if (!patch[field]) patch.clear_fields.push(field);
+    if (field === "approach")
+      patch.approach_bullets = form.elements.bullets.value
+        .split("\n")
+        .map((v) => v.trim())
+        .filter(Boolean);
+    update("/api/dossiers", "save", patch);
+  };
+  function renderKeepingInlineDraft() {
+    const form = $("inline");
+    const selected = state.selected;
+    const draft = form && Array.from(form.querySelectorAll("textarea"), (el) => el.value);
+    render();
+    if (draft && state.selected === selected)
+      $("inline")
+        ?.querySelectorAll("textarea")
+        .forEach((el, i) => {
+          el.value = draft[i];
+        });
+  }
+  $("connectorsLang").onclick = $("lang").onclick = () => {
+    state.lang = state.lang === "zh" ? "en" : "zh";
+    localStorage.setItem("theworld_lang", state.lang);
+    renderKeepingInlineDraft();
+    if ($("connectorsDialog").open) renderConnectorsDialog(true);
+  };
+  $("search").oninput = () => {
+    if (state.report) {
+      sidebar();
+      documentView();
+    }
+  };
+  function refreshScope() {
+    const value = $("scope").value;
+    const payload = { no_sessions: state.report.Options?.no_sessions };
+    if (value === "custom") Object.assign(payload, state.report.Options);
+    if (value === "staged") payload.Staged = true;
+    if (value === "recent") payload.Commits = 20;
+    if (["today", "7d", "30d"].includes(value)) payload.since = value;
+    if (payload.since || payload.until || payload.author) payload.author = $("author").value;
+    update("/api/refresh", "refresh", payload);
+  }
+  $("scope").onchange = $("author").onchange = refreshScope;
+  $("refresh").onclick = () => (state.report ? update("/api/refresh", "refresh") : init());
+  $("close").onclick = () => $("drawer").close();
+  $("prev").onclick = () => step(-1);
+  $("next").onclick = () => step(1);
+  $("drawer").onkeydown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      $("drawer").close();
+    } else if (["ArrowLeft", "[", "ArrowRight", "]"].includes(e.key)) {
+      e.preventDefault();
+      step(["ArrowLeft", "["].includes(e.key) ? -1 : 1);
+    }
+  };
+  $("newTheme").onclick = () => $("newDialog").showModal();
+  $("cancelNew").onclick = () => $("newDialog").close();
+  $("newForm").onsubmit = (e) => {
+    e.preventDefault();
+    const payload = Object.fromEntries(new FormData(e.target));
+    update("/api/dossiers", "save", payload, () => {
+      state.selected = state.report.Themes.find((t) => t.Key === (payload.key || payload.theme))?.ID;
+      $("search").value = "";
+      $("newDialog").close();
+      $("newForm").reset();
+    });
+  };
+  $("copy").onclick = async () => {
+    try {
+      const t = theme();
+      const lines = [
+        `# ${keyLabel(t.Title)}`,
+        keyLabel(t.Key),
+        `## ${tr("input")}`,
+        t.Requirement.Text || tr("noInput"),
+        ...(t.tickets?.length
+          ? [
+              `### ${tr("ticketContext")}`,
+              ...t.tickets.map(
+                (tk) =>
+                  `- ${tk.id}${tk.title ? " · " + tk.title : ""}${tk.status ? ` (${tk.status})` : ""}${tk.url ? " " + tk.url : ""}${tk.summary ? "\n  " + tk.summary : ""}`,
+              ),
+            ]
+          : []),
+        `## ${tr("approach")}`,
+        approachText(t) || tr("noSummary"),
+        ...highlights(t).map((point) => "- " + point),
+        `## ${tr("outputs")}`,
+        ...(t.TourStops || []).map(
+          (s, i) => `${i + 1}. ${role(s)} · ${s.title || s.file} · ${s.file}\n   ${narration(s)}`,
+        ),
+      ];
+      if (t.turns?.length) lines.push("## " + tr("timeline"));
+      for (const turn of t.turns || []) {
+        lines.push(
+          `### ${agent(turn.agent)} · ${turn.turn_id || ""} · ${when(turn.timestamp)}`,
+          turn.prompt || tr("noInput"),
+          turn.summary || tr("noSummary"),
+          ...(turn.summary_bullets || []).map((point) => "- " + point),
+          (turn.files || []).join(", "),
+        );
       }
+      if (t.run_logs?.length) lines.push("## " + tr("logs"));
+      for (const run of t.run_logs || []) lines.push(`- ${run.command}\n  ${run.output || ""}`);
+      await navigator.clipboard.writeText(lines.filter(Boolean).join("\n\n"));
+      notice(tr("copied"));
+    } catch (err) {
+      notice(`${tr("failed")} · ${err.message}`);
+    }
+  };
+  function headersToText(headers) {
+    return Object.entries(headers || {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("\n");
+  }
+  function textToHeaders(raw) {
+    const out = {};
+    for (const line of String(raw || "").split("\n")) {
+      if (!line.trim()) continue;
+      const idx = line.indexOf(":");
+      if (idx <= 0 || !line.slice(0, idx).trim()) throw new Error(tr("invalidHeader"));
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      out[k] = v;
     }
     return out;
   }
-
-  function openDrawer(stops, idx) {
-    if (!stops || !stops.length) return;
-    state.drawerStops = stops;
-    state.drawerIndex = Math.max(0, Math.min(stops.length - 1, idx));
-    state.drawerOpen = true;
-    renderDrawer();
-    $("drawerBackdrop").classList.remove("hidden");
-    $("tourDrawer").classList.remove("hidden");
+  function suggestArgsFromTool(tool) {
+    const props = tool?.inputSchema?.properties || {};
+    const required = Array.isArray(tool?.inputSchema?.required) ? tool.inputSchema.required : [];
+    const keys = Object.keys(props);
+    const preferred = ["ticket_id", "issue_id", "display_id", "issue_key", "key", "id", "ticket", "issue", "query"];
+    let pick = preferred.find((k) => keys.includes(k));
+    if (!pick) pick = required.find((k) => keys.includes(k)) || keys[0] || "id";
+    return { [pick]: "{{ticket}}" };
   }
-
-  function closeDrawer() {
-    state.drawerOpen = false;
-    $("drawerBackdrop").classList.add("hidden");
-    $("tourDrawer").classList.add("hidden");
-  }
-
-  function renderDrawer() {
-    const t = selectedTheme();
-    const stop = state.drawerStops[state.drawerIndex];
-    if (!stop) return;
-    $("drawerStopPill").textContent = `${state.drawerIndex + 1} / ${state.drawerStops.length}`;
-    $("drawerThemeRef").textContent = t ? `${t.Key} · ${t.Title}` : "";
-    $("drawerTitle").textContent = localizeBackendText(stop.title || stop.file);
-    $("prevStopBtn").disabled = state.drawerIndex === 0;
-    $("nextStopBtn").disabled = state.drawerIndex === state.drawerStops.length - 1;
-
-    const file = findFile(stop.file);
-    const findings = ((t && t.Findings) || []).filter((f) => f.File === stop.file && !(stop.why_look && stop.why_look.includes(f.Evidence)));
-    const parsed = file ? parseUnifiedDiff(file.Diff) : [];
-    const maxLines = 420;
-    const truncated = parsed.length > maxLines;
-    const shown = truncated ? parsed.slice(0, maxLines) : parsed;
-
-    const diffContent = !file
-      ? `<div class="diff-empty">${esc(tr("diffMissing"))}</div>`
-      : file.Binary
-        ? `<div class="diff-empty">${esc(tr("diffBinary", file.Added || 0, file.Deleted || 0))}</div>`
-        : !shown.length
-          ? `<div class="diff-empty">${esc(tr("diffEmpty"))}</div>`
-          : shown
-              .map((l) => {
-                if (l.kind === "hunk") return `<div class="diff-hunk">${esc(l.text)}</div>`;
-                return `<div class="diff-line ${l.kind}">
-                  <span class="diff-ln">${l.old}</span>
-                  <span class="diff-ln new">${l.nw}</span>
-                  <span class="diff-mark">${l.mark}</span>
-                  <span class="diff-code">${esc(l.text)}</span>
-                </div>`;
-              })
-              .join("") +
-            (truncated ? `<div class="diff-empty">${esc(tr("diffTruncated", maxLines, parsed.length))}</div>` : "");
-
-    $("drawerBody").innerHTML = `
-      ${stop.why_look ? `
-        <div class="drawer-note">
-          <div class="drawer-note-title">${esc(tr("whatToCheck"))}</div>
-          <p>${esc(localizeBackendText(stop.why_look))}</p>
-        </div>` : ""}
-
-      ${findings.map((f) => `
-        <div class="drawer-note">
-          <div class="drawer-note-title">${esc(f.Severity.toUpperCase())} · ${esc(f.Evidence)}</div>
-          <p>${esc(f.Question)}</p>
-        </div>`).join("")}
-
-      <div class="diff-box">
-        <div class="diff-head">
-          <span class="diff-file">${esc(stop.file)}</span>
-          <span class="diff-sym">${esc(stop.symbol || (file ? `+${file.Added} / -${file.Deleted}` : ""))}</span>
-        </div>
-        <div class="diff-body">${diffContent}</div>
-      </div>
-    `;
-  }
-
-  async function saveDossierPatch(t, patch, okToast) {
-    if (state.busy) return false;
-    state.busy = true;
-    try {
-      const payload = {
-        Key: t.RecordKey || t.Key,
-        Theme: t.Title || t.Key,
-        Files: t.Files || [],
-        Commits: themeCommitsHashes(t),
-        ...patch,
-      };
-      const res = await fetch("/api/dossiers", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Theworld-Action": "save",
-        },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        showToast(tr("toastSaveErr", (await res.text()).trim() || res.status));
-        return false;
-      }
-      state.report = await res.json();
-      if (okToast) showToast(okToast);
-      render();
-      return true;
-    } catch (err) {
-      showToast(tr("toastSaveExc", err.message));
-      return false;
-    } finally {
-      state.busy = false;
-    }
-  }
-
-  async function synthesizeTheme(t, btn) {
-    if (!state.report || !state.report.AIConfigured) {
-      showToast(tr("toastNoAI"));
-      return;
-    }
-    if (state.busy) return;
-    state.busy = true;
-    const prev = btn.textContent;
-    const selector = $("synthEngineSelect");
-    const engine = selector ? selector.value : "auto";
-    const label =
-      selector && selector.selectedOptions && selector.selectedOptions[0]
-        ? selector.selectedOptions[0].textContent
-        : "AI";
-    btn.textContent = tr("synthesizing", label);
-    btn.disabled = true;
-    try {
-      const res = await fetch("/api/themes/synthesize", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Theworld-Action": "synthesize",
-        },
-        body: JSON.stringify({ id: t.ID, key: t.Key, engine }),
-      });
-      if (!res.ok) {
-        showToast(tr("toastSynthErr", (await res.text()).trim() || res.status));
-        return;
-      }
-      state.report = await res.json();
-      showToast(tr("toastSynthOk", label));
-      render();
-    } catch (err) {
-      showToast(tr("toastSynthExc", err.message));
-    } finally {
-      state.busy = false;
-      btn.textContent = prev;
-      btn.disabled = false;
-    }
-  }
-
-  async function runGates(btn, key) {
-    if (state.busy) return;
-    state.busy = true;
-    const prev = btn.textContent;
-    btn.textContent = tr("running");
-    btn.disabled = true;
-    try {
-      const res = await fetch(key ? "/api/themes/verify" : "/api/run-gates", {
-        method: "POST",
-        headers: { "X-Theworld-Action": key ? "verify" : "run", "Content-Type":"application/json" },
-        body: key ? JSON.stringify({key}) : undefined,
-      });
-      if (!res.ok) {
-        showToast(tr("toastGateErr", (await res.text()).trim() || res.status));
-        return;
-      }
-      const rep = key ? res : await fetch("/api/report");
-      if (rep.ok) state.report = await rep.json();
-      showToast(key ? tr("toastThemeVerifyOk") : tr("toastGateOk"));
-      render();
-    } catch (err) {
-      showToast(tr("toastGateExc", err.message));
-    } finally {
-      state.busy = false;
-      btn.textContent = prev;
-      btn.disabled = false;
-    }
-  }
-
-  async function refreshScope(opts) {
-    if (state.busy) return;
-    state.busy = true;
-    const btn = $("refreshBtn");
-    btn.disabled = true;
-    try {
-      const res = await fetch("/api/refresh", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Theworld-Action": "refresh",
-        },
-        body: opts ? JSON.stringify(opts) : "",
-      });
-      if (!res.ok) {
-        showToast(tr("toastRefreshErr", (await res.text()).trim() || res.status));
-        return;
-      }
-      state.report = await res.json();
-      state.editingSection = null;
-      closeDrawer();
-      render();
-      showToast(tr("toastRefreshed", state.report.Range));
-    } catch (err) {
-      showToast(tr("toastRefreshExc", err.message));
-    } finally {
-      state.busy = false;
-      btn.disabled = false;
-    }
-  }
-
-  function currentScopePayload() {
-    const val = $("scopeSelect").value;
-    const author = $("authorSelect").value;
-    const payload = {};
-    if (val === "today") payload.since = "today";
-    else if (val === "7d") payload.since = "7d";
-    else if (val === "30d") payload.since = "30d";
-    else if (val.startsWith("commits:")) payload.Commits = Number(val.split(":")[1]) || 20;
-    if (author) payload.author = author;
-    return payload;
-  }
-
-  function render() {
-    applyStaticI18n();
-    renderHeader();
-    renderFilters();
-    renderSidebar();
-    renderDossier();
-    if (state.drawerOpen) renderDrawer();
-  }
-
-  async function init() {
-    applyStaticI18n();
-    const [repRes, histRes] = await Promise.all([
-      fetch("/api/report"),
-      fetch("/api/history").catch(() => null),
-    ]);
-    if (repRes && repRes.ok) state.report = await repRes.json();
-    if (histRes && histRes.ok) state.history = await histRes.json();
-    render();
-  }
-
-  const langBtn = $("langToggleBtn");
-  if (langBtn) {
-    langBtn.onclick = () => {
-      state.lang = state.lang === "en" ? "zh" : "en";
-      localStorage.setItem("theworld_lang", state.lang);
-      render();
+  function emptyConnector() {
+    return {
+      id: "",
+      name: "",
+      enabled: true,
+      transport: "http",
+      url: "",
+      headers: {},
+      command: "",
+      args: [],
+      ticket_pattern: "\\b[A-Z]{2,10}-\\d+\\b",
+      tool: "",
+      arguments: { id: "{{ticket}}" },
+      url_template: "",
+      timeout_seconds: 15,
     };
   }
-
-  $("searchInput").oninput = (e) => {
-    state.search = e.target.value;
-    renderSidebar();
-  };
-
-  $("scopeSelect").onchange = () => refreshScope(currentScopePayload());
-  $("authorSelect").onchange = () => refreshScope(currentScopePayload());
-  $("refreshBtn").onclick = () => refreshScope(null);
-
-  $("drawerBackdrop").onclick = closeDrawer;
-  $("closeDrawerBtn").onclick = closeDrawer;
-  $("prevStopBtn").onclick = () => openDrawer(state.drawerStops, state.drawerIndex - 1);
-  $("nextStopBtn").onclick = () => openDrawer(state.drawerStops, state.drawerIndex + 1);
-
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (!$("newModal").classList.contains("hidden")) {
-        $("newModal").classList.add("hidden");
-        return;
+  function readConnectorForm() {
+    const form = $("connectorForm");
+    if (!form) return null;
+    const fd = new FormData(form);
+    const transport = String(fd.get("transport") || "http");
+    const rawArgs = String(fd.get("arguments_json") || "").trim();
+    let parsedArgs = {};
+    if (rawArgs) {
+      try {
+        parsedArgs = JSON.parse(rawArgs);
+      } catch {
+        throw new Error(tr("invalidJSON"));
       }
-      if (state.drawerOpen) closeDrawer();
-    } else if (state.drawerOpen && e.target.tagName !== "INPUT" && e.target.tagName !== "TEXTAREA") {
-      if (e.key === "ArrowLeft" || e.key === "[") openDrawer(state.drawerStops, state.drawerIndex - 1);
-      if (e.key === "ArrowRight" || e.key === "]") openDrawer(state.drawerStops, state.drawerIndex + 1);
+      if (!parsedArgs || typeof parsedArgs !== "object" || Array.isArray(parsedArgs)) throw new Error(tr("invalidJSON"));
     }
-  });
+    return {
+      id: state.editingConnector.id,
+      name: String(fd.get("name") || "").trim(),
+      enabled: form.elements.enabled.checked,
+      transport,
+      url: transport === "stdio" ? "" : String(fd.get("url") || "").trim(),
+      headers: transport === "stdio" ? {} : textToHeaders(fd.get("headers")),
+      env: transport === "stdio" ? state.editingConnector.env : undefined,
+      command: transport === "stdio" ? String(fd.get("command") || "").trim() : "",
+      args:
+        transport === "stdio"
+          ? String(fd.get("cmd_args") || "")
+              .split("\n")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+      ticket_pattern: String(fd.get("ticket_pattern") || "").trim(),
+      tool: String(fd.get("tool") || "").trim(),
+      arguments: parsedArgs,
+      url_template: String(fd.get("url_template") || "").trim(),
+      timeout_seconds: state.editingConnector.timeout_seconds,
+    };
+  }
+  function setTransportFields() {
+    const stdio = $("connTransport").value === "stdio";
+    $("connHTTP").hidden = $("connHTTP").disabled = stdio;
+    $("connStdio").hidden = $("connStdio").disabled = !stdio;
+  }
+  function renderConnectorsDialog(preserveDraft = false) {
+    // Keep raw values, including partially typed JSON, during translation and requests.
+    const previous = preserveDraft && $("connectorForm");
+    $("connectorsBody").inert = Boolean(state.connectorBusy);
+    const conns = state.report?.Connectors || [];
+    $("connectorsPath").textContent = state.report?.ConnectorsPath || "~/.config/theworld/connectors.json";
+    const c = state.editingConnector;
+    const listHTML = `<p class="muted">${esc(tr("connectorsIntro"))}</p>
+      <div class="connectors-list">
+        ${
+          conns.length
+            ? conns
+                .map(
+                  (item) => `<div class="connector-row">
+                  <div class="connector-info">
+                    <div class="connector-top">
+                      <strong>${esc(item.name || item.id)}</strong>
+                      <span class="ticket-pill">${esc(item.transport.toUpperCase())}</span>
+                      <span class="ticket-pill ${item.enabled ? "pill-on" : ""}">${esc(tr(item.enabled ? "enabled" : "disabled"))}</span>
+                    </div>
+                    <code class="muted">${esc(item.url || item.command || "")}</code>
+                    <small>${esc(item.tool || "—")} · ${esc(item.ticket_pattern || "\\b[A-Z]{2,10}-\\d+\\b")}</small>
+                  </div>
+                  ${item.scope === "repo" ? `<small>${esc(tr("repoConnector"))}</small>` : `<div class="actions">
+                    <button type="button" data-edit-conn="${esc(item.id)}">${esc(tr("edit"))}</button>
+                    <button type="button" data-del-conn="${esc(item.id)}">${esc(tr("delete"))}</button>
+                  </div>`}
+                </div>`,
+                )
+                .join("")
+            : `<p class="muted">${esc(tr("noConnectors"))}</p>`
+        }
+      </div>
+      <div class="actions"><button type="button" id="addConnectorBtn" class="primary">${esc(tr("addConnector"))}</button></div>`;
 
-  $("copyBriefBtn").onclick = async () => {
-    const t = selectedTheme();
-    if (!t) return;
-    const req = localizeBackendText((t.Requirement && t.Requirement.Text) || "") || tr("mdNone");
-    const app = localizeBackendText((t.Approach && t.Approach.Summary) || "") || tr("mdNone");
-    const ver = t.Verification || {};
-    const md = [
-      `# ${t.Key} · ${t.Title}`,
-      "",
-      `## ${tr("secRequirement")}`,
-      req,
-      "",
-      `## ${tr("secApproach")}`,
-      app,
-      ...(t.Approach && t.Approach.Highlights ? t.Approach.Highlights.map((h) => `- ${localizeBackendText(h)}`) : []),
-      "",
-      `## ${tr("secVerification")}`,
-      `- ${tr("mdStatus")}${ver.Status || "unverified"}`,
-      ver.Method ? `- ${tr("mdMethod")}${localizeBackendText(ver.Method)}` : "",
-      ver.Result ? `- ${tr("mdResult")}${localizeBackendText(ver.Result)}` : "",
-      ver.Uncovered ? `- ${tr("mdUncovered")}${localizeBackendText(ver.Uncovered)}` : "",
-    ]
-      .filter((x) => x !== "")
-      .join("\n");
-    try {
-      await navigator.clipboard.writeText(md);
-      showToast(tr("toastCopied"));
-    } catch {
-      showToast(tr("toastCopyErr"));
+    if (!c) {
+      $("connectorsBody").innerHTML = listHTML;
+      return;
+    }
+    const toolsHTML = state.discoveredTools.length
+      ? `<div class="tool-list"><small>${esc(tr("discoveredTools"))}</small><div class="chips">${state.discoveredTools
+          .map(
+            (tool, idx) =>
+              `<button type="button" class="chip" data-pick-tool="${idx}"><code>${esc(tool.name)}</code>${tool.description ? ` · ${esc(tool.description.slice(0, 60))}` : ""}</button>`,
+          )
+          .join("")}</div></div>`
+      : "";
+    const testHTML = state.testResult
+      ? state.testResult.error
+        ? `<div class="ticket-card ticket-muted"><span class="muted">${esc(state.testResult.error)}</span></div>`
+        : `<div class="ticket-card">
+            <div class="ticket-head">
+              <code class="ticket-id">${esc(state.testResult.id)}</code>
+              ${state.testResult.title ? `<strong>${esc(state.testResult.title)}</strong>` : ""}
+              ${[state.testResult.status, state.testResult.priority, state.testResult.assignee]
+                .filter(Boolean)
+                .map((m) => `<span class="ticket-pill">${esc(m)}</span>`)
+                .join("")}
+            </div>
+            ${state.testResult.summary ? `<p class="ticket-summary">${esc(state.testResult.summary)}</p>` : ""}
+          </div>`
+      : "";
+
+    $("connectorsBody").innerHTML = `
+      <form id="connectorForm" class="connector-form">
+        <div class="form-row-2">
+          <label><span>${esc(tr("connName"))}</span><input name="name" value="${esc(c.name || "")}" placeholder="CawPlan / Linear / Jira" required></label>
+          <label><span>${esc(tr("connTransport"))}</span>
+            <select name="transport" id="connTransport">
+              <option value="http" ${c.transport === "http" ? "selected" : ""}>${esc(tr("connTransportHTTP"))}</option>
+              <option value="sse" ${c.transport === "sse" ? "selected" : ""}>${esc(tr("connTransportSSE"))}</option>
+              <option value="stdio" ${c.transport === "stdio" ? "selected" : ""}>${esc(tr("connTransportStdio"))}</option>
+            </select>
+          </label>
+        </div>
+        <fieldset id="connHTTP">
+          <label><span>${esc(tr("connURL"))}</span><input name="url" type="url" value="${esc(c.url || "")}" placeholder="https://mcp.example.com/mcp" required></label>
+          <label><span>${esc(tr("connHeaders"))}</span><textarea name="headers" rows="2" placeholder="Authorization: Bearer \${TICKET_TOKEN}">${esc(headersToText(c.headers))}</textarea></label>
+        </fieldset>
+        <fieldset id="connStdio">
+          <label><span>${esc(tr("connCommand"))}</span><input name="command" value="${esc(c.command || "")}" placeholder="npx" required></label>
+          <label><span>${esc(tr("connArgs"))}</span><textarea name="cmd_args" rows="2">${esc((c.args || []).join("\n"))}</textarea></label>
+        </fieldset>
+        <div class="inline-bar">
+          <button type="button" id="discoverToolsBtn" ${state.connectorBusy ? "disabled" : ""}>${esc(tr(state.connectorBusy === "discover" ? "discovering" : "discoverTools"))}</button>
+        </div>
+        ${toolsHTML}
+        <div class="form-row-2">
+          <label><span>${esc(tr("connTool"))}</span><input name="tool" value="${esc(c.tool || "")}" placeholder="get_ticket"></label>
+          <label><span>${esc(tr("connPattern"))}</span><input name="ticket_pattern" value="${esc(c.ticket_pattern || "")}" placeholder="\\bCAWP-\\d+\\b"></label>
+        </div>
+        <label><span>${esc(tr("connArgsJSON"))}</span><textarea name="arguments_json" rows="2">${esc(JSON.stringify(c.arguments && Object.keys(c.arguments).length ? c.arguments : { id: "{{ticket}}" }, null, 2))}</textarea></label>
+        <label><span>${esc(tr("connURLTemplate"))}</span><input name="url_template" value="${esc(c.url_template || "")}" placeholder="https://app.example.com/issue/{{ticket}}"></label>
+        <label class="checkbox-row"><input type="checkbox" name="enabled" ${c.enabled !== false ? "checked" : ""}><span>${esc(tr("connEnabled"))}</span></label>
+        <div class="test-bar">
+          <input id="testTicketInput" name="test_ticket" type="text" aria-label="${esc(tr("testTicketPlaceholder"))}" placeholder="${esc(tr("testTicketPlaceholder"))}">
+          <button type="button" id="testConnectorBtn" ${state.connectorBusy ? "disabled" : ""}>${esc(tr(state.connectorBusy === "test" ? "testing" : "testTicket"))}</button>
+        </div>
+        ${testHTML}
+        <div class="actions">
+          <button type="button" id="cancelConnectorBtn">${esc(tr("cancel"))}</button>
+          <button type="submit" class="primary" ${state.connectorBusy ? "disabled" : ""}>${esc(tr("save"))}</button>
+        </div>
+      </form>`;
+    if (previous) {
+      const fields = $("connectorForm").elements;
+      for (const el of previous.elements) {
+        if (!el.name) continue;
+        if (el.type === "checkbox") fields.namedItem(el.name).checked = el.checked;
+        else fields.namedItem(el.name).value = el.value;
+      }
+    }
+    setTransportFields();
+  }
+  function openConnectorsDialog() {
+    if (!state.connectorBusy) {
+      state.editingConnector = null;
+      state.discoveredTools = [];
+      state.testResult = null;
+      renderConnectorsDialog();
+    }
+    if (!$("connectorsDialog").open) $("connectorsDialog").showModal();
+  }
+  $("connectorsBtn").onclick = openConnectorsDialog;
+  $("closeConnectors").onclick = () => $("connectorsDialog").close();
+  function connectorsChanged() {
+    state.attemptedTickets = new Set();
+    state.ticketErrors.clear();
+    renderKeepingInlineDraft();
+  }
+  $("connectorsBody").onclick = async (e) => {
+    const btn = e.target.closest("button");
+    if (!btn || state.connectorBusy) return;
+    if (btn.id === "addConnectorBtn") {
+      state.editingConnector = emptyConnector();
+      state.discoveredTools = [];
+      state.testResult = null;
+      renderConnectorsDialog();
+      return;
+    }
+    if (btn.id === "cancelConnectorBtn") {
+      state.editingConnector = null;
+      state.discoveredTools = [];
+      state.testResult = null;
+      renderConnectorsDialog();
+      return;
+    }
+    if (btn.dataset.editConn) {
+      const found = (state.report?.Connectors || []).find((x) => x.id === btn.dataset.editConn);
+      if (found) {
+        state.editingConnector = found;
+        state.discoveredTools = [];
+        state.testResult = null;
+        renderConnectorsDialog();
+      }
+      return;
+    }
+    if (btn.dataset.delConn) {
+      state.connectorBusy = "delete";
+      renderConnectorsDialog();
+      try {
+        state.report = await request("/api/connectors/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Theworld-Action": "delete-connector" },
+          body: JSON.stringify({ id: btn.dataset.delConn }),
+        });
+        connectorsChanged();
+        notice(tr("connectorDeleted"));
+      } catch (err) {
+        notice(`${tr("failed")} · ${err.message}`);
+      } finally {
+        state.connectorBusy = false;
+        renderConnectorsDialog();
+      }
+      return;
+    }
+    if ("pickTool" in btn.dataset) {
+      const tool = state.discoveredTools[Number(btn.dataset.pickTool)];
+      const form = $("connectorForm");
+      if (tool && form) {
+        form.elements.tool.value = tool.name;
+        form.elements.arguments_json.value = JSON.stringify(suggestArgsFromTool(tool), null, 2);
+      }
+      return;
+    }
+    if (btn.id === "discoverToolsBtn") {
+      try {
+        const draft = readConnectorForm();
+        state.connectorBusy = "discover";
+        state.discoveredTools = [];
+        renderConnectorsDialog(true);
+        const res = await request("/api/connectors/discover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Theworld-Action": "discover-connector" },
+          body: JSON.stringify(draft),
+        });
+        state.discoveredTools = res.tools || [];
+      } catch (err) {
+        notice(`${tr("failed")} · ${err.message}`);
+      } finally {
+        state.connectorBusy = false;
+        renderConnectorsDialog(true);
+      }
+      return;
+    }
+    if (btn.id === "testConnectorBtn") {
+      const ticketID = ($("testTicketInput")?.value || "").trim();
+      if (!ticketID) return;
+      try {
+        const draft = readConnectorForm();
+        state.connectorBusy = "test";
+        state.testResult = null;
+        renderConnectorsDialog(true);
+        const res = await request("/api/connectors/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Theworld-Action": "test-connector" },
+          body: JSON.stringify({ connector: draft, ticket_id: ticketID }),
+        });
+        state.testResult = res.ticket || null;
+      } catch (err) {
+        state.testResult = { error: err.message };
+      } finally {
+        state.connectorBusy = false;
+        renderConnectorsDialog(true);
+      }
     }
   };
-
-  $("newThemeBtn").onclick = () => $("newModal").classList.remove("hidden");
-  $("closeModalBtn").onclick = () => $("newModal").classList.add("hidden");
-  $("newModal").onclick = (e) => {
-    if (e.target === $("newModal")) $("newModal").classList.add("hidden");
+  $("connectorsBody").onchange = (e) => {
+    if (e.target.id === "connTransport") {
+      state.discoveredTools = [];
+      state.testResult = null;
+      renderConnectorsDialog(true);
+    }
   };
-
-  $("newThemeForm").onsubmit = async (e) => {
+  $("connectorsBody").onsubmit = async (e) => {
     e.preventDefault();
-    if (state.busy) return;
-    state.busy = true;
-    const fd = new FormData(e.target);
-    const key = String(fd.get("key") || "").trim();
-    const title = String(fd.get("title") || "").trim();
-    const requirement = String(fd.get("requirement") || "").trim();
-    const approach = String(fd.get("approach") || "").trim();
-    const verification = String(fd.get("verification") || "").trim();
+    if (e.target !== $("connectorForm") || state.connectorBusy) return;
     try {
-      const res = await fetch("/api/dossiers", {
+      const payload = readConnectorForm();
+      state.connectorBusy = "save";
+      renderConnectorsDialog(true);
+      state.report = await request("/api/connectors", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Theworld-Action": "save",
-        },
-        body: JSON.stringify({
-          Key: key || title,
-          Theme: title,
-          Requirement: requirement,
-          Approach: approach,
-          verification_method: verification,
-          verification_result: verification,
-          verification_status: verification ? "passed" : "unverified",
-        }),
+        headers: { "Content-Type": "application/json", "X-Theworld-Action": "save-connector" },
+        body: JSON.stringify(payload),
       });
-      if (!res.ok) {
-        showToast(tr("toastSaveErr", (await res.text()).trim() || res.status));
-        return;
-      }
-      state.report = await res.json();
-      state.selectedKey = key || title;
-      $("newModal").classList.add("hidden");
-      e.target.reset();
-      showToast(tr("toastAddedTheme"));
+      state.editingConnector = null;
+      state.discoveredTools = [];
+      state.testResult = null;
+      connectorsChanged();
+      notice(tr("connectorSaved"));
+    } catch (err) {
+      notice(`${tr("failed")} · ${err.message}`);
+    } finally {
+      state.connectorBusy = false;
+      renderConnectorsDialog(true);
+    }
+  };
+  async function init() {
+    render();
+    try {
+      [state.report, state.history] = await Promise.all([
+        request("/api/report"),
+        request("/api/history").catch(() => ({})),
+      ]);
       render();
     } catch (err) {
-      showToast(tr("toastSaveExc", err.message));
-    } finally {
-      state.busy = false;
+      $("document").textContent = `${tr("failed")} · ${err.message}`;
     }
-  };
-
+  }
   init();
 })();

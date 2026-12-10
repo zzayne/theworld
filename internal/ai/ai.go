@@ -1,4 +1,4 @@
-// Package ai generates engineering summaries from review evidence.
+// Package ai generates engineering summaries for change walkthroughs.
 package ai
 
 import (
@@ -17,14 +17,12 @@ import (
 )
 
 type ThemeDraft struct {
-	Requirement        string             `json:"requirement"`
-	Approach           string             `json:"approach"`
-	ApproachBullets    []string           `json:"approach_bullets"`
-	VerificationMethod string             `json:"verification_method,omitempty"`
-	VerificationResult string             `json:"verification_result,omitempty"`
-	VerificationStatus string             `json:"verification_status,omitempty"`
-	Uncovered          string             `json:"uncovered,omitempty"`
-	TourStops          []dossier.TourStop `json:"tour_stops,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Requirement     string   `json:"requirement"`
+	Approach        string   `json:"approach"`
+	ApproachBullets []string `json:"approach_bullets"`
+
+	TourStops []dossier.TourStop `json:"tour_stops,omitempty"`
 }
 
 func Configured() bool {
@@ -94,14 +92,8 @@ func Brief(ctx context.Context, r analyzer.Report) (string, error) {
 	for _, m := range r.Matrix {
 		fmt.Fprintf(&meta, "%s %d files +%d -%d\n", m.Layer, m.Files, m.Added, m.Deleted)
 	}
-	for _, f := range r.Findings {
-		evidence := f.Evidence
-		if strings.HasPrefix(evidence, "Dependency added: ") {
-			evidence = "Third-party dependency added"
-		}
-		fmt.Fprintln(&meta, f.Severity, evidence)
-	}
-	return chat(ctx, "Summarize likely architectural intent and review blind spots. Distinguish inference from observations.", meta.String())
+	fmt.Fprintf(&meta, "Themes %d · API declarations %d · SQL declarations %d", len(r.Themes), len(r.APIChanges), len(r.SchemaChanges))
+	return chat(ctx, "Write a concise developer walkthrough of the architectural layers in reading order. Describe how the observed layers relate. Mark inferred intent as inference.", meta.String())
 }
 
 func SynthesizeTheme(ctx context.Context, t analyzer.ThemeDossier) (ThemeDraft, error) {

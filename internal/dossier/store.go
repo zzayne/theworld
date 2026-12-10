@@ -1,4 +1,4 @@
-// Package dossier persists supervisor notes shared by a repository's worktrees.
+// Package dossier persists walkthrough guide notes shared by a repository's worktrees.
 package dossier
 
 import (
@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/zzayne/theworld/internal/sessions"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,25 +16,25 @@ import (
 
 type TourStop struct {
 	Title   string `json:"title"`
+	Role    string `json:"role,omitempty"`
 	File    string `json:"file"`
 	Symbol  string `json:"symbol,omitempty"`
 	WhyLook string `json:"why_look,omitempty"`
 }
 
 type Dossier struct {
-	VerificationRecorded                  bool             `json:"verification_recorded,omitempty"`
-	ExecutedChecks                        []sessions.Check `json:"executed_checks,omitempty"`
-	ID, Theme, Key, Requirement, Approach string
-	ApproachBullets                       []string   `json:"approach_bullets,omitempty"`
-	VerificationMethod                    string     `json:"verification_method,omitempty"`
-	VerificationResult                    string     `json:"verification_result,omitempty"`
-	VerificationStatus                    string     `json:"verification_status,omitempty"`
-	Uncovered                             string     `json:"uncovered,omitempty"`
-	Decision                              string     `json:"decision,omitempty"`
-	TourStops                             []TourStop `json:"tour_stops,omitempty"`
-	Commits, Files                        []string
-	RecordedBy, UpdatedAt                 string
-	ClearFields                           []string `json:"clear_fields,omitempty"`
+	ID              string     `json:"ID,omitempty"`
+	Theme           string     `json:"Theme"`
+	Key             string     `json:"Key,omitempty"`
+	Requirement     string     `json:"Requirement,omitempty"`
+	Approach        string     `json:"Approach,omitempty"`
+	ApproachBullets []string   `json:"approach_bullets,omitempty"`
+	TourStops       []TourStop `json:"tour_stops,omitempty"`
+	Commits         []string   `json:"Commits,omitempty"`
+	Files           []string   `json:"Files,omitempty"`
+	RecordedBy      string     `json:"RecordedBy,omitempty"`
+	UpdatedAt       string     `json:"UpdatedAt,omitempty"`
+	ClearFields     []string   `json:"clear_fields,omitempty"`
 }
 
 func location(ctx context.Context, dir string) (string, error) {
@@ -47,6 +46,7 @@ func location(ctx context.Context, dir string) (string, error) {
 	}
 	return filepath.Join(strings.TrimSuffix(string(out), "\n"), "theworld", "dossiers.json"), nil
 }
+
 func load(path string) ([]Dossier, error) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -59,6 +59,7 @@ func load(path string) ([]Dossier, error) {
 	err = json.Unmarshal(b, &rows)
 	return rows, err
 }
+
 func Load(ctx context.Context, dir string) ([]Dossier, error) {
 	p, e := location(ctx, dir)
 	if e != nil {
@@ -66,20 +67,11 @@ func Load(ctx context.Context, dir string) ([]Dossier, error) {
 	}
 	return load(p)
 }
+
 func Save(ctx context.Context, dir string, d Dossier, by string) (Dossier, error) {
 	d.Theme = strings.TrimSpace(d.Theme)
 	if d.Theme == "" {
 		return d, fmt.Errorf("theme required")
-	}
-	switch d.VerificationStatus {
-	case "", "passed", "partial", "failed", "unverified":
-	default:
-		return d, fmt.Errorf("invalid verification status")
-	}
-	switch d.Decision {
-	case "", "pending", "approved", "changes":
-	default:
-		return d, fmt.Errorf("invalid decision")
 	}
 	cleared := func(name string) bool { return slices.Contains(d.ClearFields, name) }
 	p, e := location(ctx, dir)
@@ -109,14 +101,6 @@ func Save(ctx context.Context, dir string, d Dossier, by string) (Dossier, error
 	for j, old := range rows {
 		if old.ID == d.ID {
 			i = j
-			hasVerification := old.VerificationMethod != "" || old.VerificationResult != "" || (old.VerificationStatus != "" && old.VerificationStatus != "unverified")
-			recorded := old.VerificationRecorded || len(old.ExecutedChecks) > 0 || (hasVerification && !strings.HasPrefix(old.RecordedBy, "ai-"))
-			if strings.HasPrefix(by, "ai-") && recorded {
-				d.VerificationMethod = old.VerificationMethod
-				d.VerificationResult = old.VerificationResult
-				d.VerificationStatus = old.VerificationStatus
-				d.VerificationRecorded = true
-			}
 			for _, field := range []struct {
 				name string
 				dst  *string
@@ -124,18 +108,10 @@ func Save(ctx context.Context, dir string, d Dossier, by string) (Dossier, error
 			}{
 				{"requirement", &d.Requirement, old.Requirement},
 				{"approach", &d.Approach, old.Approach},
-				{"verification_method", &d.VerificationMethod, old.VerificationMethod},
-				{"verification_result", &d.VerificationResult, old.VerificationResult},
-				{"verification_status", &d.VerificationStatus, old.VerificationStatus},
-				{"uncovered", &d.Uncovered, old.Uncovered},
-				{"decision", &d.Decision, old.Decision},
 			} {
 				if *field.dst == "" && !cleared(field.name) {
 					*field.dst = field.src
 				}
-			}
-			if d.ExecutedChecks == nil && d.VerificationStatus == old.VerificationStatus {
-				d.ExecutedChecks = old.ExecutedChecks
 			}
 			if d.ApproachBullets == nil && !cleared("approach_bullets") {
 				d.ApproachBullets = old.ApproachBullets
@@ -151,12 +127,6 @@ func Save(ctx context.Context, dir string, d Dossier, by string) (Dossier, error
 			}
 			break
 		}
-	}
-	if d.VerificationStatus == "" {
-		d.VerificationStatus = "unverified"
-	}
-	if d.Decision == "" {
-		d.Decision = "pending"
 	}
 	d.ClearFields = nil
 	d.RecordedBy = by

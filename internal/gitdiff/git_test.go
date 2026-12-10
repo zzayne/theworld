@@ -100,6 +100,7 @@ func TestSymbols(t *testing.T) {
 }
 
 func TestTimeWindows(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	dir := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()

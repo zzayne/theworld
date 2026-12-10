@@ -1,16 +1,12 @@
 ---
 name: theworld
-description: Review a Git change set before finishing multi-file edits, committing, merging, or opening a PR, or when asked to review, audit, or understand a large diff.
+description: Build a developer walkthrough of AI-generated changes from Git diffs, local session turns and recorded context.
 ---
 
-Call The World MCP tools directly and pass the target repository's absolute path as `dir` on every call.
+Use the repository's absolute path as `dir` on each MCP call.
 
-1. Call `theworld_freeze` for the intended scope. Use `staged` for the index or `base` and `head` for a PR comparison. Request `format: "json"` for structured evidence.
-   For “review my commits today”, pass `since: "today"` and `author: "me"`. For “review last 7 days”, pass `since: "7d"`. For “review Dec 1 to Dec 8” in 2026, pass `since: "2026-12-01", until: "2026-12-08"`. “Only my commits” adds `author: "me"`. Reuse these options on file inspection.
-2. Follow the report's reading order. Call `theworld_file_diff` with each risky repository-relative path and the same range options. Inspect its unified diff, changed symbols, layer and findings.
-3. Review the checkout's gate commands before calling `theworld_run_gates`. Gates execute current checkout code. If MCP is unavailable, run `theworld freeze --format json` in the target repo with the same range flags. Add `--run-gates` to execute approved verification commands.
-4. Treat HOLD, critical and high findings as blocking. Fix and freeze again, or explicitly escalate the finding and its evidence to the human supervisor.
-
-Finish with a concise **Supervisor Acceptance Summary** giving the verdict and score, API/schema deltas, risky files in reading order, and each verification gate's status. Mark unexecuted gates as unrun and identify any decision requiring human approval.
-
-When completing a feature or fix, call `theworld_record_dossier` with the repository directory, theme, ticket or scope key, affected paths or commit hashes, the user's exact requirement, modification approach (and `approach_bullets`), verification commands and observed results (`uncovered` for untested boundaries), and 2–4 guided code `tour_stops` (`title`, `file`, `symbol`, `why_look`). Record unexecuted verification as `unverified`. Freeze the same scope and check the dossier before handing it to the supervisor.
+1. Call `theworld_tour` with the intended scope. Use `staged` for the index, `commit` for a single revision, or `base` and `head` for a comparison. For time windows use `since` (such as `today` or `7d`), optional `until`, and `author: "me"` if requested. Use `format: "json"` for structured data. The CLI equivalent is `theworld tour --format json` with the same scope.
+2. Follow each theme's linked turns in chronological order. Capture the original request and relevant background. Attribute design choices to recorded explanations. Label interpretations of the diff as inferences and leave missing context explicit.
+3. Call `theworld_file_diff` with the same scope and repository-relative path for the reading stops. Start with the interface and data model, then follow the implementation through the UI, configuration, tests and documentation as applicable. Tie each stop to an actual changed symbol or declaration. Use the recorded command and its observed output when describing a session run.
+4. When recording a guide, call `theworld_record_guide` with `theme`, stable `key`, `files` or `commits`, `requirement`, `approach`, `approach_bullets`, and ordered `tour_stops`. Give each stop a `title`, `role` (contract, schema, core, ui, config, test or docs), `file`, an optional `symbol`, and a concrete `why_look`. Reuse the key to refine the same guide.
+5. Read the walkthrough again in the same scope. In the handoff, connect the user's input to the approach and point the reader to the first file to open.

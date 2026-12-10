@@ -1,7 +1,7 @@
 {
   "name": "@zzayne/theworld",
   "version": "0.1.0",
-  "description": "Stop time on runaway AI coding diffs — change mastery, risk audit, embedded Web UI, and MCP server.",
+  "description": "Explore AI change walkthroughs by theme, session turn, and guided Git diff.",
   "license": "MIT",
   "repository": {
     "type": "git",

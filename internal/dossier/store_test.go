@@ -9,6 +9,7 @@ import (
 )
 
 func TestSaveLoadUpdate(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	ctx := context.Background()
 	dir := t.TempDir()
 	git := func(args ...string) string {
@@ -29,8 +30,8 @@ func TestSaveLoadUpdate(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	updated, e := Save(ctx, dir, Dossier{Key: "icloud", Theme: "Preview", VerificationStatus: "passed"}, "human")
-	if e != nil || updated.ID != d.ID || updated.Requirement != d.Requirement || updated.RecordedBy != "human" {
+	updated, e := Save(ctx, dir, Dossier{Key: "icloud", Theme: "Preview", Approach: "Fetch cached thumbnail first"}, "human")
+	if e != nil || updated.ID != d.ID || updated.Requirement != d.Requirement || updated.Approach != "Fetch cached thumbnail first" || updated.RecordedBy != "human" {
 		t.Fatal(updated, e)
 	}
 	rows, e := Load(ctx, linked)
@@ -43,18 +44,17 @@ func TestSaveLoadUpdate(t *testing.T) {
 	if git("status", "--porcelain") != "" || git("-C", linked, "status", "--porcelain") != "" {
 		t.Fatal("dirty worktree")
 	}
-	if _, e = Save(ctx, dir, Dossier{Theme: "Preview", VerificationStatus: "maybe"}, "human"); e == nil {
-		t.Fatal("invalid status accepted")
-	}
-	if _, e = Save(ctx, dir, Dossier{Theme: "Preview", Decision: "bogus"}, "human"); e == nil {
-		t.Fatal("invalid decision accepted")
-	}
-	withExtras, e := Save(ctx, dir, Dossier{Key: "icloud", Theme: "Preview", Decision: "approved", Uncovered: "No device test", TourStops: []TourStop{{Title: "Entry", File: "api.go", WhyLook: "Check auth"}}}, "human")
-	if e != nil || withExtras.Decision != "approved" || withExtras.Uncovered != "No device test" || len(withExtras.TourStops) != 1 {
+	withExtras, e := Save(ctx, dir, Dossier{
+		Key:             "icloud",
+		Theme:           "Preview",
+		ApproachBullets: []string{"Cache thumbnail metadata", "Fallback to local decode"},
+		TourStops:       []TourStop{{Title: "API entry", Role: "contract", File: "api.go", WhyLook: "Exposes preview endpoint"}},
+	}, "human")
+	if e != nil || len(withExtras.ApproachBullets) != 2 || len(withExtras.TourStops) != 1 || withExtras.TourStops[0].Role != "contract" {
 		t.Fatal(withExtras, e)
 	}
-	cleared, e := Save(ctx, dir, Dossier{Key: "icloud", Theme: "Preview", ClearFields: []string{"uncovered"}}, "human")
-	if e != nil || cleared.Uncovered != "" || cleared.Decision != "approved" {
+	cleared, e := Save(ctx, dir, Dossier{Key: "icloud", Theme: "Preview", ClearFields: []string{"approach"}}, "human")
+	if e != nil || cleared.Approach != "" || cleared.Requirement != "Show thumbnail" || len(cleared.TourStops) != 1 {
 		t.Fatal(cleared, e)
 	}
 }

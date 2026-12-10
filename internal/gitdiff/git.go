@@ -5,11 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zzayne/theworld/internal/dossier"
-	"github.com/zzayne/theworld/internal/sessions"
 	"io"
 	"os"
 	"os/exec"
@@ -20,6 +17,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/zzayne/theworld/internal/dossier"
+	"github.com/zzayne/theworld/internal/extmcp"
+	"github.com/zzayne/theworld/internal/sessions"
+	"github.com/zzayne/theworld/internal/tickets"
 )
 
 type Options struct {
@@ -36,7 +38,6 @@ type Symbol struct{ Name, Change string }
 type File struct {
 	Path, Status, Diff string
 	Layer              string
-	ManifestDiff       string `json:"-"`
 	Added, Deleted     int
 	Binary             bool
 	Symbols            []Symbol
@@ -46,17 +47,13 @@ type Commit struct {
 	Files                             []string
 	Parents                           []string
 }
-type Policy struct {
-	IgnorePaths []string `json:"ignore_paths"`
-	MaxFiles    int      `json:"max_files"`
-	MaxLines    int      `json:"max_lines"`
-}
 type Snapshot struct {
 	SharedChanges map[string]map[string]File `json:"-"`
 	Dossiers      []dossier.Dossier          `json:"-"`
 	Sessions      []sessions.Episode         `json:"-"`
+	Tickets       map[string]tickets.Context `json:"-"`
+	Connectors    []extmcp.Connector         `json:"-"`
 	Commits       []Commit
-	Policy        Policy  `json:"-"`
 	Options       Options `json:"-"`
 	Root, Range   string
 	Files         []File
@@ -116,14 +113,8 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 	if !o.NoSessions && !isTempRepo(s.Root) {
 		s.Sessions, _ = sessions.Collect(ctx, s.Root, sessions.Options{})
 	}
-	config, err := os.ReadFile(filepath.Join(s.Root, ".theworld.json"))
-	if err == nil {
-		if err = json.Unmarshal(config, &s.Policy); err != nil {
-			return s, err
-		}
-	} else if !os.IsNotExist(err) {
-		return s, err
-	}
+	s.Tickets, _ = tickets.LoadCache(ctx, s.Root)
+	s.Connectors, _ = extmcp.Load(ctx, s.Root)
 	run := func(a ...string) (string, error) { return git(ctx, s.Root, a...) }
 	ref := func(v string) (string, error) {
 		x, e := run("rev-parse", "--verify", "--end-of-options", v+"^{commit}")
@@ -131,7 +122,7 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 	}
 	a := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
 	if o.Commit != "" {
-		if o != (Options{Commit: o.Commit}) {
+		if o != (Options{Commit: o.Commit, NoSessions: o.NoSessions}) {
 			return s, fmt.Errorf("incompatible revision options")
 		}
 		hash, err := ref(o.Commit)
@@ -385,13 +376,6 @@ func readFiles(run gitRunner, a []string) ([]File, error) {
 		if e != nil {
 			return nil, e
 		}
-		switch filepath.Base(p) {
-		case "package.json", "Cargo.toml", "pyproject.toml", "requirements.txt", "go.mod":
-			f.ManifestDiff, e = diff("--unified=2147483647", "--", p)
-			if e != nil {
-				return nil, e
-			}
-		}
 		f.Symbols = Symbols(f.Diff)
 		files = append(files, f)
 	}
@@ -550,7 +534,6 @@ func timeSnapshot(s Snapshot, run gitRunner, now time.Time) (Snapshot, error) {
 			}
 			prev := &s.Files[idx]
 			prev.Diff += f.Diff
-			prev.ManifestDiff += f.ManifestDiff
 			prev.Binary = prev.Binary || f.Binary
 			prev.Added += f.Added
 			prev.Deleted += f.Deleted
@@ -577,6 +560,33 @@ func rangeCommit(run gitRunner, fields []string) (Commit, error) {
 		c.Files = strings.Split(strings.TrimSuffix(data, "\x00"), "\x00")
 	}
 	return c, err
+}
+
+// CommitFile reads a single path at a recorded commit, including root and merge commits.
+func CommitFile(ctx context.Context, dir, hash, path string) ([]File, error) {
+	parents, err := git(ctx, dir, "rev-list", "--parents", "-n", "1", "--end-of-options", hash, "--")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(parents)
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("commit unavailable")
+	}
+	return commitFiles(ctx, dir, Commit{Hash: ids[0], Parents: ids[1:]}, []string{path})
+}
+
+func commitFiles(ctx context.Context, dir string, commit Commit, paths []string) ([]File, error) {
+	args := []string{"diff-tree", "--root", "--no-commit-id", "-r", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
+	if len(commit.Parents) > 0 {
+		args = append(args, commit.Parents[0])
+	}
+	args = append(args, commit.Hash)
+	return readFiles(func(a ...string) (string, error) {
+		if a[len(a)-1] == "--" {
+			a = append(a, paths...)
+		}
+		return git(ctx, dir, a...)
+	}, args)
 }
 
 // Retain commit-local evidence for paths that could occur in several themes.
@@ -634,18 +644,7 @@ func captureShared(ctx context.Context, s *Snapshot) error {
 				return
 			}
 			mu.Unlock()
-			args := []string{"diff-tree", "--root", "--no-commit-id", "-r", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
-			if len(j.commit.Parents) > 0 {
-				args = append(args, j.commit.Parents[0])
-			}
-			args = append(args, j.commit.Hash)
-			run := func(a ...string) (string, error) {
-				if a[len(a)-1] == "--" {
-					a = append(a, j.paths...)
-				}
-				return git(ctx, s.Root, a...)
-			}
-			files, err := readFiles(run, args)
+			files, err := commitFiles(ctx, s.Root, j.commit, j.paths)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {

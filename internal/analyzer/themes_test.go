@@ -1,14 +1,51 @@
 package analyzer
 
 import (
-	"github.com/zzayne/theworld/internal/dossier"
-	"github.com/zzayne/theworld/internal/gitdiff"
-	"github.com/zzayne/theworld/internal/sessions"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zzayne/theworld/internal/dossier"
+	"github.com/zzayne/theworld/internal/extmcp"
+	"github.com/zzayne/theworld/internal/gitdiff"
+	"github.com/zzayne/theworld/internal/sessions"
+	"github.com/zzayne/theworld/internal/tickets"
 )
+
+func TestSessionTicketsInThemeAndMarkdown(t *testing.T) {
+	cached := tickets.Context{ID: "task/34", Title: "Preview controls", Status: "Open", Priority: "High", Summary: "Show playback controls on hover."}
+	r := Analyze(gitdiff.Snapshot{
+		Files:    []gitdiff.File{{Path: "preview.go"}},
+		Commits:  []gitdiff.Commit{{Hash: "abc123456789", Subject: "feat(preview): add controls", Files: []string{"preview.go"}}},
+		Dossiers: []dossier.Dossier{{Key: "preview", Theme: "Preview", Requirement: "Show controls"}},
+		Sessions: []sessions.Episode{{Agent: "codex", TurnID: "turn-1", Commits: []string{"abc12345"},
+			Prompt: "Implement ENG-12 (see ENG-12)", Branch: "feature/task/34", Summary: "Verified QA-56"}},
+		Connectors: []extmcp.Connector{{Enabled: true, TicketPattern: `\btask/\d+\b`}},
+		Tickets:    map[string]tickets.Context{"TASK/34": cached, "ENG-99": {ID: "ENG-99", Title: "Unrelated ticket"}},
+	})
+	if len(r.Themes) != 1 {
+		t.Fatalf("themes: %+v", r.Themes)
+	}
+	theme := r.Themes[0]
+	if theme.Requirement.Text != "Show controls" {
+		t.Fatalf("expected the saved requirement, got %q", theme.Requirement.Text)
+	}
+	ids := slices.Clone(theme.TicketIDs)
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"ENG-12", "QA-56", "task/34"}) || !slices.Equal(theme.Tickets, []tickets.Context{cached}) {
+		t.Fatalf("ticket IDs %v, contexts %+v", ids, theme.Tickets)
+	}
+	md := r.Markdown()
+	for _, want := range []string{"### Ticket context", "**task/34** · Preview controls (Open · High)", cached.Summary} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown missing %q", want)
+		}
+	}
+	if strings.Contains(md, "Unrelated ticket") {
+		t.Error("Markdown includes an unrelated cache entry")
+	}
+}
 
 func TestThemeEvidence(t *testing.T) {
 	s := gitdiff.Snapshot{Commits: []gitdiff.Commit{
@@ -22,10 +59,10 @@ func TestThemeEvidence(t *testing.T) {
 		t.Fatal(r.Themes)
 	}
 	a, b := r.Themes[0], r.Themes[1]
-	if a.Key != "ENG-1042" || len(a.Commits) != 2 || a.Requirement.Text != "Review thumbnails" || len(a.Findings) != 0 {
+	if a.Key != "ENG-1042" || len(a.Commits) != 2 || a.Requirement.Text != "Review thumbnails" || len(a.SchemaChanges) != 1 {
 		t.Fatal(a)
 	}
-	if b.Key != "icloud" || len(b.Commits) != 2 || !slices.Equal(b.Layers[0].Symbols, []string{"Load"}) || !slices.Equal(b.Verification.TestsTouched, []string{"a_test.go", "TestLoad"}) || b.Verification.Status != "unverified" {
+	if b.Key != "icloud" || len(b.Commits) != 2 || !slices.Equal(b.Layers[0].Symbols, []string{"Load"}) {
 		t.Fatal(b)
 	}
 	if len(b.TourStops) < 2 || b.TourStops[0].File != "a.go" || b.TourStops[len(b.TourStops)-1].File != "a_test.go" {
@@ -36,12 +73,12 @@ func TestThemeEvidence(t *testing.T) {
 	}
 }
 
-func TestSharedPathRisksAndSymbolCap(t *testing.T) {
+func TestSharedPathSurfacesAndSymbolCap(t *testing.T) {
 	path := "migrations/schema.sql"
 	one := gitdiff.File{Path: path, Diff: "+DROP TABLE retired;", Added: 1}
 	two := gitdiff.File{Path: path, Diff: "+CREATE TABLE changes;", Added: 1}
 	r := Analyze(gitdiff.Snapshot{Commits: []gitdiff.Commit{{Hash: "a", Subject: "feat(cleanup): retire table", Files: []string{path}}, {Hash: "b", Subject: "feat(audit): save changes", Files: []string{path}}}, Files: []gitdiff.File{{Path: path, Diff: one.Diff + "\n" + two.Diff, Added: 2}}, SharedChanges: map[string]map[string]gitdiff.File{"a": {path: one}, "b": {path: two}}})
-	if len(r.Themes) != 2 || r.Themes[0].Added != 1 || len(r.Themes[0].Findings) != 1 || len(r.Themes[1].Findings) != 0 || len(r.Themes[1].SchemaChanges) != 1 {
+	if len(r.Themes) != 2 || r.Themes[0].Added != 1 || len(r.Themes[0].SchemaChanges) != 1 || r.Themes[0].SchemaChanges[0].Declaration != "DROP TABLE retired" || len(r.Themes[1].SchemaChanges) != 1 {
 		t.Fatal(r.Themes)
 	}
 	f := gitdiff.File{Path: "core.go"}
@@ -98,15 +135,15 @@ func TestSessionEnrichmentAndDossierPrecedence(t *testing.T) {
 	if t1.Requirement.Source != "session:codex" || !strings.Contains(t1.Requirement.Text, "ENG-1042") {
 		t.Fatalf("expected codex session requirement, got %+v", t1.Requirement)
 	}
-	if t1.Approach.Source != "session:codex" || t1.Verification.Status != "passed" || len(t1.Verification.SessionChecks) != 1 || len(t1.Sessions) != 1 {
-		t.Fatalf("expected codex approach & checks, got %+v %+v %+v", t1.Approach, t1.Verification, t1.Sessions)
+	if t1.Approach.Source != "session:codex" || len(t1.RunLogs) != 1 || len(t1.Turns) != 1 {
+		t.Fatalf("expected codex approach & checks, got %+v %+v %+v", t1.Approach, t1.RunLogs, t1.Turns)
 	}
 	// Explicit human dossier requirement must win over session prompt, while session still fills missing approach & checks!
 	if t2.Requirement.Source != "dossier" || t2.Requirement.Text != "Human written requirement" {
 		t.Fatalf("human dossier must not be overwritten by session: %+v", t2.Requirement)
 	}
-	if t2.Approach.Source != "session:claude" || t2.Verification.Status != "passed" || len(t2.Verification.SessionChecks) != 1 {
-		t.Fatalf("expected claude session to supplement missing approach & verification: %+v %+v", t2.Approach, t2.Verification)
+	if t2.Approach.Source != "session:claude" || len(t2.RunLogs) != 1 {
+		t.Fatalf("expected claude session to supplement missing approach & verification: %+v %+v", t2.Approach, t2.RunLogs)
 	}
 }
 
@@ -125,34 +162,28 @@ func TestWorkingTreeMatchesEditsFromSpecificTurns(t *testing.T) {
 		},
 	}
 	theme := Analyze(snap).Themes[0]
-	if len(theme.Sessions) != 2 || theme.Sessions[0].TurnID != "fix" || theme.Sessions[1].TurnID != "repro" ||
+	if len(theme.Turns) != 2 || theme.Turns[0].TurnID != "repro" || theme.Turns[1].TurnID != "fix" ||
 		theme.Requirement.Text != "修复解析" || theme.Approach.Summary != "使用命令退出码" || len(theme.Approach.Highlights) != 0 ||
-		theme.Verification.Status != "passed" || len(theme.Verification.SessionChecks) != 1 {
+		len(theme.RunLogs) != 2 || theme.RunLogs[0].Status != "failed" {
 		t.Fatalf("working tree: %+v", theme)
 	}
 }
 
-func TestDerivedMethodAndTargets(t *testing.T) {
-	files := []gitdiff.File{{Path: "internal/flow/a_test.go", Symbols: []gitdiff.Symbol{{Name: "TestZ"}, {Name: "TestOld", Change: "removed"}}}, {Path: "internal/flow/b_test.go", Symbols: []gitdiff.Symbol{{Name: "TestA"}}}, {Path: "ui/flow.test.mjs"}, {Path: "FlowTests.swift"}}
-	for _, header := range []string{"Test plan:", "Testing:", "Verification:", "验收："} {
-		theme := ThemeDossier{Commits: []gitdiff.Commit{{Body: "Retain collector ordering.\n\n- Track edges by insertion index.\n" + header + "\n- go test ./internal/flow\nCo-Authored-By: a\nSigned-off-by: b"}}, Verification: Verification{Status: "unverified"}}
-		deriveEvidence(&theme, files)
-		v := theme.Verification
-		if theme.Approach.Summary != "Retain collector ordering." || !slices.Equal(theme.Approach.Highlights, []string{"Track edges by insertion index."}) || v.Method != "go test ./internal/flow" || v.Source != "commit" || v.Provenance != "git" || v.Status != "unverified" {
-			t.Fatal(theme)
-		}
-		want := []string{`go test -v ./internal/flow -run "^(TestA|TestZ)$"`, "node --test ui/flow.test.mjs", "swift test"}
-		if !slices.Equal(v.TestCommands, want) {
-			t.Fatal(v.TestCommands)
+func TestBestSixTurnsInTimeOrder(t *testing.T) {
+	var eps []sessions.Episode
+	for i, id := range strings.Fields("a b c d e f g h") {
+		eps = append(eps, sessions.Episode{Agent: "claude", SessionID: "s", TurnID: id, Branch: "feature", StartedAt: time.Date(2026, 1, 1, i, 0, 0, 0, time.UTC).Format(time.RFC3339), EndedAt: time.Date(2026, 1, 1, i, 1, 0, 0, time.UTC).Format(time.RFC3339), Files: []string{"sample.go"}, SummaryBullets: []string{id}})
+	}
+	eps[0].Files = append(eps[0].Files, "second.go")
+	theme := Analyze(gitdiff.Snapshot{Files: []gitdiff.File{{Path: "sample.go"}, {Path: "second.go"}}, Sessions: eps}).Themes[0]
+	var ids []string
+	for _, turn := range theme.Turns {
+		ids = append(ids, turn.TurnID)
+		if turn.Branch != "feature" || turn.SummaryBullets[0] != turn.TurnID {
+			t.Fatal(turn)
 		}
 	}
-}
-
-func TestTargetLimits(t *testing.T) {
-	files := []gitdiff.File{{Path: "a/b_test.go", Symbols: []gitdiff.Symbol{{Name: "Test" + strings.Repeat("X", 513)}}}, {Path: "b/whole_test.go"}, {Path: "c/whole_test.go"}, {Path: "d/whole_test.go"}, {Path: "e/whole_test.go"}, {Path: "deleted_test.go", Status: "D"}}
-	theme := ThemeDossier{}
-	deriveEvidence(&theme, files)
-	if !slices.Equal(theme.Verification.TestCommands, []string{"go test ./a", "go test ./b", "go test ./c", "go test ./d"}) {
-		t.Fatal(theme.Verification.TestCommands)
+	if !slices.Equal(ids, strings.Fields("a d e f g h")) {
+		t.Fatal(ids)
 	}
 }

@@ -3,163 +3,136 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zzayne/theworld/internal/ai"
 	"github.com/zzayne/theworld/internal/analyzer"
 	"github.com/zzayne/theworld/internal/dossier"
-	"github.com/zzayne/theworld/internal/gates"
+	"github.com/zzayne/theworld/internal/extmcp"
 	"github.com/zzayne/theworld/internal/gitdiff"
+	"github.com/zzayne/theworld/internal/tickets"
 )
 
 //go:embed assets/*
 var assets embed.FS
 
+type workbenchReport struct {
+	analyzer.Report
+	CapturedAt       string
+	Options          gitdiff.Options
+	SynthEngines     []ai.EngineInfo
+	AIConfigured     bool
+	Connectors       []extmcp.Connector
+	ConnectorsPath   string
+	FetchableTickets map[string]bool
+}
+
+func workbenchData(report analyzer.Report, capturedAt string) workbenchReport {
+	engines := ai.AvailableEngines()
+	cfgPath, _ := extmcp.GlobalConfigPath()
+	fetchable := map[string]bool{}
+	for _, id := range analyzer.AllTicketIDs(report) {
+		if _, ok := tickets.MatchConnector(report.Connectors, id); ok {
+			fetchable[strings.ToUpper(id)] = true
+		}
+	}
+	return workbenchReport{
+		Report: report, CapturedAt: capturedAt, Options: report.Options, SynthEngines: engines,
+		AIConfigured: slices.ContainsFunc(engines, func(e ai.EngineInfo) bool { return e.Available }),
+		Connectors:   extmcp.Redacted(report.Connectors), ConnectorsPath: cfgPath, FetchableTickets: fetchable,
+	}
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
 func Handler(r analyzer.Report, host string) http.Handler {
-	baseline := analyzer.Analyze(r.Snapshot)
-	baseline.Brief = r.Brief
+	capturedAt := time.Now().Format(time.RFC3339)
 	var mu sync.RWMutex
 	var running sync.Mutex
 	m := http.NewServeMux()
 	static, _ := fs.Sub(assets, "assets")
 	m.Handle("GET /", http.FileServerFS(static))
+	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	root := r.Root
-	writeReport := func(w http.ResponseWriter, report analyzer.Report) {
-		w.Header().Set("Content-Type", "application/json")
-		engines := ai.AvailableEngines()
-		ready := slices.ContainsFunc(engines, func(e ai.EngineInfo) bool { return e.Available })
-		json.NewEncoder(w).Encode(struct {
-			analyzer.Report
-			Options      gitdiff.Options
-			SynthEngines []ai.EngineInfo
-			AIConfigured bool
-		}{report, report.Options, engines, ready})
-	}
-	reloadDossiers := func(w http.ResponseWriter, q *http.Request) {
-		rows, err := dossier.Load(q.Context(), root)
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
+	reload := func(ctx context.Context) (workbenchReport, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		s := baseline.Snapshot
-		s.Dossiers = rows
+		s := r.Snapshot
+		var err error
+		if s.Dossiers, err = dossier.Load(ctx, root); err != nil {
+			return workbenchReport{}, err
+		}
+		if s.Tickets, err = tickets.LoadCache(ctx, root); err != nil {
+			return workbenchReport{}, err
+		}
+		if s.Connectors, err = extmcp.Load(ctx, root); err != nil {
+			return workbenchReport{}, err
+		}
 		fresh := analyzer.Analyze(s)
-		fresh.Brief = baseline.Brief
-		baseline = fresh
-		r = fresh.WithGates(r.Gates)
-		writeReport(w, r)
+		fresh.Brief = r.Brief
+		r = fresh
+		return workbenchData(r, capturedAt), nil
 	}
-	requestedTheme := func(w http.ResponseWriter, q *http.Request, engine *string) *analyzer.ThemeDossier {
-		var req struct {
-			ID, Key, Engine string
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, q.Body, 1<<16)).Decode(&req); err != nil {
-			http.Error(w, err.Error(), 400)
-			return nil
-		}
-		if engine != nil {
-			*engine = req.Engine
-		}
-		mu.RLock()
-		var target *analyzer.ThemeDossier
-		for i := range r.Themes {
-			t := r.Themes[i]
-			if (req.ID != "" && t.ID == req.ID) || (req.Key != "" && t.Key == req.Key) {
-				cp := t
-				target = &cp
-				break
-			}
-		}
-		mu.RUnlock()
-		if target == nil {
-			http.Error(w, "Theme not found", 404)
-			return nil
-		}
-		return target
-	}
-	m.HandleFunc("POST /api/themes/verify", func(w http.ResponseWriter, q *http.Request) {
-		if q.Header.Get("X-Theworld-Action") != "verify" || !running.TryLock() {
-			http.Error(w, "Missing verify header or busy", 409)
-			return
-		}
-		defer running.Unlock()
-		target := requestedTheme(w, q, nil)
-		if target == nil {
-			return
-		}
-
-		if len(target.Verification.Targets) == 0 {
-			http.Error(w, "本主题没有可运行的单测目标", 400)
-			return
-		}
-		checks, err := gates.RunTargets(q.Context(), root, target.Verification.Targets)
+	reloadReport := func(w http.ResponseWriter, q *http.Request) {
+		report, err := reload(q.Context())
 		if err != nil {
-			http.Error(w, err.Error(), 400)
-			return
-		}
-		passed := 0
-		for _, ck := range checks {
-			if ck.Status == "passed" {
-				passed++
-			}
-		}
-		status := "passed"
-		if passed != len(checks) {
-			status = "failed"
-		}
-		key := target.RecordKey
-		if key == "" {
-			key = target.Key
-		}
-		d := dossier.Dossier{
-			Key: key, Theme: target.Title, Files: target.Files,
-			ExecutedChecks:     checks,
-			VerificationMethod: strings.Join(target.Verification.TestCommands, "\n"),
-			VerificationResult: fmt.Sprintf("当前工作区单测 · %d 项通过，%d 项失败", passed, len(checks)-passed),
-			VerificationStatus: status,
-		}
-		if _, err := dossier.Save(q.Context(), root, d, "theworld"); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		reloadDossiers(w, q)
-	})
+		writeJSON(w, report)
+	}
 	m.HandleFunc("POST /api/themes/synthesize", func(w http.ResponseWriter, q *http.Request) {
 		if q.Header.Get("X-Theworld-Action") != "synthesize" || !running.TryLock() {
 			http.Error(w, "Missing synthesize header or busy", 409)
 			return
 		}
 		defer running.Unlock()
-		var engine string
-		target := requestedTheme(w, q, &engine)
-		if target == nil {
+		var req struct{ ID, Key, Engine, Language string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, q.Body, 1<<16)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
 			return
 		}
-		in := ai.SynthesizeInput{Theme: *target}
-		for _, f := range baseline.Files {
+		mu.RLock()
+		report := r
+		mu.RUnlock()
+		i := slices.IndexFunc(report.Themes, func(t analyzer.ThemeDossier) bool {
+			return req.ID != "" && t.ID == req.ID || req.Key != "" && t.Key == req.Key
+		})
+		if i < 0 {
+			http.Error(w, "Theme not found", 404)
+			return
+		}
+		target := report.Themes[i]
+		in := ai.SynthesizeInput{Theme: target, Language: req.Language}
+		for _, f := range report.Files {
 			if slices.Contains(target.Files, f.Path) {
+				if shared, ok := target.SharedFiles[f.Path]; ok {
+					f = shared
+				}
 				in.Files = append(in.Files, f)
 			}
 		}
-		for _, ep := range baseline.Snapshot.Sessions {
-			for _, ref := range target.Sessions {
-				if ref.Agent == ep.Agent && ref.SessionID == ep.SessionID && ref.TurnID == ep.TurnID {
+		for _, turn := range target.Turns {
+			for _, ep := range report.Snapshot.Sessions {
+				if turn.Agent == ep.Agent && turn.SessionID == ep.SessionID && turn.TurnID == ep.TurnID {
 					in.Sessions = append(in.Sessions, ep)
 					break
 				}
 			}
 		}
-		draft, usedEngine, err := ai.SynthesizeThemeWithEngine(q.Context(), engine, in)
+		draft, usedEngine, err := ai.SynthesizeThemeWithEngine(q.Context(), req.Engine, in)
 		if err != nil {
 			http.Error(w, err.Error(), 502)
 			return
@@ -180,16 +153,18 @@ func Handler(r analyzer.Report, host string) http.Handler {
 		if target.RecordedBy != "" {
 			d.Key = target.RecordKey
 		}
-		d.Uncovered = draft.Uncovered
+		if title := strings.TrimSpace(draft.Title); title != "" {
+			if d.Key == "" {
+				d.Key = target.Title
+			}
+			d.Theme = title
+		}
 		d.TourStops = draft.TourStops
-		d.VerificationMethod = draft.VerificationMethod
-		d.VerificationResult = draft.VerificationResult
-		d.VerificationStatus = draft.VerificationStatus
 		if _, err := dossier.Save(q.Context(), root, d, "ai-"+usedEngine); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		reloadDossiers(w, q)
+		reloadReport(w, q)
 	})
 	m.HandleFunc("POST /api/dossiers", func(w http.ResponseWriter, q *http.Request) {
 		if q.Header.Get("X-Theworld-Action") != "save" || !running.TryLock() {
@@ -206,7 +181,164 @@ func Handler(r analyzer.Report, host string) http.Handler {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		reloadDossiers(w, q)
+		reloadReport(w, q)
+	})
+	m.HandleFunc("GET /api/commit-file", func(w http.ResponseWriter, q *http.Request) {
+		query := q.URL.Query()
+		hash, file := query.Get("commit"), query.Get("file")
+		mu.RLock()
+		allowed := slices.ContainsFunc(r.Themes, func(t analyzer.ThemeDossier) bool {
+			if t.ID != query.Get("theme") {
+				return false
+			}
+			for _, c := range t.Commits {
+				if c.Hash == hash && slices.Contains(c.Files, file) {
+					return true
+				}
+			}
+			for _, turn := range t.Turns {
+				if slices.Contains(turn.Commits, hash) && slices.Contains(turn.Files, file) {
+					return true
+				}
+			}
+			return false
+		})
+		mu.RUnlock()
+		if !allowed || hash == "" || file == "" {
+			http.NotFound(w, q)
+			return
+		}
+		// A transcript can cite a commit from an archived worktree. If Git no
+		// longer has the object, the drawer can still show the current scope.
+		files, err := gitdiff.CommitFile(q.Context(), root, hash, file)
+		if err != nil || len(files) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		f := files[0]
+		f.Layer = analyzer.Layer(f.Path)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(f)
+	})
+	m.HandleFunc("GET /api/connectors", func(w http.ResponseWriter, q *http.Request) {
+		conns, err := extmcp.Load(q.Context(), root)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		cfgPath, _ := extmcp.GlobalConfigPath()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"config_path": cfgPath,
+			"connectors":  extmcp.Redacted(conns),
+		})
+	})
+	m.HandleFunc("POST /api/connectors", func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("X-Theworld-Action") != "save-connector" || !running.TryLock() {
+			http.Error(w, "Missing save-connector header or busy", 409)
+			return
+		}
+		defer running.Unlock()
+		var c extmcp.Connector
+		if err := json.NewDecoder(http.MaxBytesReader(w, q.Body, 1<<18)).Decode(&c); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if _, err := extmcp.Upsert(c); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		reloadReport(w, q)
+	})
+	m.HandleFunc("POST /api/connectors/delete", func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("X-Theworld-Action") != "delete-connector" || !running.TryLock() {
+			http.Error(w, "Missing delete-connector header or busy", 409)
+			return
+		}
+		defer running.Unlock()
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, q.Body, 1<<16)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if err := extmcp.Delete(req.ID); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		reloadReport(w, q)
+	})
+	m.HandleFunc("POST /api/connectors/discover", func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("X-Theworld-Action") != "discover-connector" {
+			http.Error(w, "Missing discover-connector header", 409)
+			return
+		}
+		var c extmcp.Connector
+		if err := json.NewDecoder(http.MaxBytesReader(w, q.Body, 1<<18)).Decode(&c); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		c = extmcp.ResolveSecrets(q.Context(), root, c)
+		tools, err := extmcp.Discover(q.Context(), c)
+		if err != nil {
+			http.Error(w, err.Error(), 502)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"tools": tools})
+	})
+	m.HandleFunc("POST /api/connectors/test", func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("X-Theworld-Action") != "test-connector" {
+			http.Error(w, "Missing test-connector header", 409)
+			return
+		}
+		var req struct {
+			Connector extmcp.Connector `json:"connector"`
+			TicketID  string           `json:"ticket_id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, q.Body, 1<<18)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		req.Connector = extmcp.ResolveSecrets(q.Context(), root, req.Connector)
+		res, err := tickets.FetchOne(q.Context(), req.Connector, req.TicketID)
+		if err != nil {
+			http.Error(w, err.Error(), 502)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ticket": res})
+	})
+	m.HandleFunc("POST /api/tickets/fetch", func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("X-Theworld-Action") != "fetch-tickets" {
+			http.Error(w, "Missing fetch-tickets header", 409)
+			return
+		}
+		var req struct {
+			IDs   []string `json:"ids"`
+			Force bool     `json:"force"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, q.Body, 1<<16)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		conns, err := extmcp.Load(q.Context(), root)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		fetched, err := tickets.FetchForIDs(q.Context(), root, conns, req.IDs, req.Force)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		report, err := reload(q.Context())
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		writeJSON(w, map[string]any{"fetched": fetched, "report": report})
 	})
 	m.HandleFunc("GET /api/history", func(w http.ResponseWriter, q *http.Request) {
 		h, err := gitdiff.History(q.Context(), root, 40)
@@ -220,7 +352,7 @@ func Handler(r analyzer.Report, host string) http.Handler {
 	m.HandleFunc("GET /api/report", func(w http.ResponseWriter, q *http.Request) {
 		mu.RLock()
 		defer mu.RUnlock()
-		writeReport(w, r)
+		writeJSON(w, workbenchData(r, capturedAt))
 	})
 	m.HandleFunc("GET /api/export.md", func(w http.ResponseWriter, q *http.Request) {
 		mu.RLock()
@@ -234,7 +366,9 @@ func Handler(r analyzer.Report, host string) http.Handler {
 			return
 		}
 		defer running.Unlock()
-		opts := baseline.Options
+		mu.RLock()
+		opts := r.Options
+		mu.RUnlock()
 		body, err := io.ReadAll(http.MaxBytesReader(w, q.Body, 65536))
 		if err != nil {
 			http.Error(w, err.Error(), 400)
@@ -250,33 +384,18 @@ func Handler(r analyzer.Report, host string) http.Handler {
 			}
 			opts = *scope
 		}
-		s, err := gitdiff.ReadWorkbench(q.Context(), baseline.Root, opts)
+		s, err := gitdiff.ReadWorkbench(q.Context(), root, opts)
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
 		fresh := analyzer.Analyze(s)
 		mu.Lock()
-		baseline = fresh
 		r = fresh
+		capturedAt = time.Now().Format(time.RFC3339)
+		report := workbenchData(fresh, capturedAt)
 		mu.Unlock()
-		writeReport(w, fresh)
-	})
-	m.HandleFunc("POST /api/run-gates", func(w http.ResponseWriter, q *http.Request) {
-		if q.Header.Get("X-Theworld-Action") != "run" || !running.TryLock() {
-			http.Error(w, "Missing action header or gates busy", 409)
-			return
-		}
-		defer running.Unlock()
-		g, e := gates.Run(q.Context(), baseline.Root)
-		if e != nil {
-			http.Error(w, e.Error(), 500)
-			return
-		}
-		mu.Lock()
-		r = baseline.WithGates(g)
-		mu.Unlock()
-		w.WriteHeader(204)
+		writeJSON(w, report)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		if q.Host != host || q.Header.Get("Origin") != "" && q.Header.Get("Origin") != "http://"+host || strings.EqualFold(q.Header.Get("Sec-Fetch-Site"), "cross-site") {

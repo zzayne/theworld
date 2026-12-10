@@ -13,9 +13,7 @@ import (
 	"slices"
 
 	"github.com/zzayne/theworld/internal/analyzer"
-	"github.com/zzayne/theworld/internal/gates"
 	"github.com/zzayne/theworld/internal/gitdiff"
-	"github.com/zzayne/theworld/internal/policy"
 )
 
 type request struct {
@@ -86,25 +84,22 @@ type tool struct {
 }
 
 var catalog = []tool{
-	{"theworld_record_dossier", "Record or refine a change theme, requirement, approach, verification evidence, and guided code tour stops.", []string{"theme", "key", "requirement", "approach", "approach_bullets", "verification_method", "verification_result", "verification_status", "uncovered", "tour_stops", "files", "commits"}},
-	{"theworld_freeze", "Analyze changes using repository policy. Return a Markdown acceptance report or the full JSON report.", []string{"base", "head", "staged", "commit", "commits", "since", "until", "author", "format"}},
-	{"theworld_file_diff", "Inspect one changed repository-relative path, including unified diff, symbols, layer and file-specific findings.", []string{"base", "head", "staged", "commit", "commits", "since", "until", "author", "path"}},
-	{"theworld_run_gates", "Execute configured or detected verification commands in the checkout and return JSON results.", nil},
-	{"theworld_init", "Write starter .theworld.json at the repository root. Set force to replace an existing policy.", []string{"force"}},
+	{"theworld_record_guide", "Record the input, approach and ordered reading stops for a change theme.", []string{"theme", "key", "requirement", "approach", "approach_bullets", "tour_stops", "files", "commits"}},
+	{"theworld_tour", "Build an AI change walkthrough from Git changes and matched local session turns. Return Markdown or JSON.", []string{"base", "head", "staged", "commit", "commits", "since", "until", "author", "format"}},
+	{"theworld_file_diff", "Inspect one changed repository-relative path with its unified diff, changed symbols, layer, API changes and schema changes.", []string{"base", "head", "staged", "commit", "commits", "since", "until", "author", "path"}},
 }
 var properties = map[string]map[string]any{
 	"dir":     {"type": "string", "description": "Target repository directory. Defaults to the server working directory."},
 	"base":    {"type": "string", "description": "Base Git revision."},
 	"head":    {"type": "string", "description": "Head Git revision."},
-	"staged":  {"type": "boolean", "description": "Review index changes only."},
+	"staged":  {"type": "boolean", "description": "Read index changes only."},
 	"since":   {"type": "string", "description": "Start of window, e.g. today, yesterday, 7d or YYYY-MM-DD."},
 	"until":   {"type": "string", "description": "Inclusive end of commit window."},
 	"author":  {"type": "string", "description": "Git author pattern or me."},
 	"commit":  {"type": "string", "description": "Inspect one exact commit."},
 	"commits": {"type": "integer", "description": "Number of commits back from HEAD."},
 	"format":  {"type": "string", "enum": []string{"markdown", "json"}, "default": "markdown"},
-	"path":    {"type": "string", "description": "Exact path from the freeze report."},
-	"force":   {"type": "boolean", "default": false},
+	"path":    {"type": "string", "description": "Exact path from the tour report."},
 }
 
 func (t tool) schema() map[string]any {
@@ -112,11 +107,11 @@ func (t tool) schema() map[string]any {
 	for _, k := range t.fields {
 		p[k] = properties[k]
 	}
-	if t.name == "theworld_record_dossier" {
+	if t.name == "theworld_record_guide" {
 		for _, k := range t.fields {
 			p[k] = map[string]any{"type": "string"}
 		}
-		p["verification_status"] = map[string]any{"type": "string", "enum": []string{"passed", "partial", "failed", "unverified"}}
+
 		for _, k := range []string{"files", "commits", "approach_bullets"} {
 			p[k] = map[string]any{"type": "array", "items": map[string]string{"type": "string"}}
 		}
@@ -127,6 +122,7 @@ func (t tool) schema() map[string]any {
 				"properties": map[string]any{
 					"title":    map[string]string{"type": "string"},
 					"file":     map[string]string{"type": "string"},
+					"role":     map[string]string{"type": "string"},
 					"symbol":   map[string]string{"type": "string"},
 					"why_look": map[string]string{"type": "string"},
 				},
@@ -146,7 +142,6 @@ type arguments struct {
 	gitdiff.Options
 	Record            dossier.Dossier `json:"-"`
 	Dir, Path, Format string
-	Force             bool
 }
 
 func parse(name string, raw json.RawMessage) (tool, arguments, error) {
@@ -167,7 +162,7 @@ func parse(name string, raw json.RawMessage) (tool, arguments, error) {
 				return t, a, fmt.Errorf("invalid argument %q", k)
 			}
 		}
-		if name == "theworld_record_dossier" {
+		if name == "theworld_record_guide" {
 			var loc struct{ Dir string }
 			if err := json.Unmarshal(raw, &loc); err != nil {
 				return t, a, err
@@ -208,7 +203,7 @@ func call(ctx context.Context, dir string, t tool, a arguments) (string, error) 
 		return "", fmt.Errorf("%s is not a directory", dir)
 	}
 	switch t.name {
-	case "theworld_record_dossier":
+	case "theworld_record_guide":
 		if len(a.Record.Files) == 0 && len(a.Record.Commits) == 0 {
 			snap, err := gitdiff.Read(ctx, dir, gitdiff.Options{})
 			if err != nil {
@@ -223,25 +218,13 @@ func call(ctx context.Context, dir string, t tool, a arguments) (string, error) 
 			return "", e
 		}
 		return jsonText(d)
-	case "theworld_init":
-		return policy.Init(ctx, dir, a.Force)
-	case "theworld_run_gates":
-		root, e := gitdiff.Root(ctx, dir)
-		if e != nil {
-			return "", e
-		}
-		gs, e := gates.Run(ctx, root)
-		if e != nil {
-			return "", e
-		}
-		return jsonText(gs)
 	}
 	snap, e := gitdiff.Read(ctx, dir, a.Options)
 	if e != nil {
 		return "", e
 	}
 	r := analyzer.Analyze(snap)
-	if t.name == "theworld_freeze" {
+	if t.name == "theworld_tour" {
 		if a.Format == "json" {
 			return jsonText(r)
 		}
@@ -249,16 +232,19 @@ func call(ctx context.Context, dir string, t tool, a arguments) (string, error) 
 	}
 	for _, f := range r.Files {
 		if f.Path == a.Path {
-			findings := []analyzer.Finding{}
-			for _, v := range r.Findings {
-				if v.File == a.Path {
-					findings = append(findings, v)
+			forFile := func(items []analyzer.Surface) []analyzer.Surface {
+				var matches []analyzer.Surface
+				for _, item := range items {
+					if item.File == a.Path {
+						matches = append(matches, item)
+					}
 				}
+				return matches
 			}
 			return jsonText(struct {
 				gitdiff.File
-				Findings []analyzer.Finding
-			}{f, findings})
+				APIChanges, SchemaChanges []analyzer.Surface
+			}{f, forFile(r.APIChanges), forFile(r.SchemaChanges)})
 		}
 	}
 	return "", fmt.Errorf("404: path %q not found in this change set", a.Path)

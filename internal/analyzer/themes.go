@@ -2,7 +2,6 @@ package analyzer
 
 import (
 	"fmt"
-	"github.com/zzayne/theworld/internal/gates"
 	"path"
 	"regexp"
 	"slices"
@@ -11,8 +10,10 @@ import (
 	"time"
 
 	"github.com/zzayne/theworld/internal/dossier"
+	"github.com/zzayne/theworld/internal/extmcp"
 	"github.com/zzayne/theworld/internal/gitdiff"
 	"github.com/zzayne/theworld/internal/sessions"
+	"github.com/zzayne/theworld/internal/tickets"
 )
 
 type Requirement struct{ Text, Source, Provenance string }
@@ -20,34 +21,36 @@ type Approach struct {
 	Summary, Source, Provenance string
 	Highlights                  []string
 }
-type Verification struct {
-	Targets                                               []gates.Target `json:"-"`
-	TestCommands                                          []string       `json:"test_commands,omitempty"`
-	Method, Result, Status, Source, Provenance, Uncovered string
-	TestsTouched                                          []string
-	SessionChecks                                         []sessions.Check `json:"session_checks,omitempty"`
-}
-type SessionRef struct {
-	Agent     string `json:"agent"`
-	SessionID string `json:"session_id"`
-	TurnID    string `json:"turn_id,omitempty"`
-	Timestamp string `json:"timestamp,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
+type TurnRef struct {
+	Agent          string           `json:"agent"`
+	SessionID      string           `json:"session_id"`
+	TurnID         string           `json:"turn_id,omitempty"`
+	Timestamp      string           `json:"timestamp,omitempty"`
+	Branch         string           `json:"branch,omitempty"`
+	Prompt         string           `json:"prompt,omitempty"`
+	Summary        string           `json:"summary,omitempty"`
+	SummaryBullets []string         `json:"summary_bullets,omitempty"`
+	Files          []string         `json:"files,omitempty"`
+	Commits        []string         `json:"commits,omitempty"`
+	Checks         []sessions.Check `json:"checks,omitempty"`
 }
 type ThemeDossier struct {
 	ID, Key, Title, RecordedBy, RecordKey string
-	Decision, UpdatedAt                   string
+	UpdatedAt                             string
 	TicketIDs, Files                      []string
 	Commits                               []gitdiff.Commit
 	Added, Deleted                        int
 	Layers                                []Impact
 	APIChanges, SchemaChanges             []Surface
-	Findings                              []Finding
 	Requirement                           Requirement
 	Approach                              Approach
-	Verification                          Verification
-	TourStops                             []dossier.TourStop
-	Sessions                              []SessionRef `json:"sessions,omitempty"`
+
+	// SharedFiles holds the theme-specific diff when several themes touch the same path.
+	SharedFiles map[string]gitdiff.File `json:"shared_files,omitempty"`
+	TourStops   []dossier.TourStop
+	Turns       []TurnRef         `json:"turns,omitempty"`
+	RunLogs     []sessions.Check  `json:"run_logs,omitempty"`
+	Tickets     []tickets.Context `json:"tickets,omitempty"`
 }
 
 var ticket = regexp.MustCompile(`\b[A-Z]{2,10}-\d+\b`)
@@ -183,12 +186,11 @@ func buildThemes(r Report) []ThemeDossier {
 	group := func(k string) *ThemeDossier {
 		if groups[k] == nil {
 			groups[k] = &ThemeDossier{
-				Key:          k,
-				ID:           k,
-				Title:        k,
-				Decision:     "pending",
-				Requirement:  Requirement{Source: "missing", Provenance: "missing"},
-				Verification: Verification{Source: "missing", Provenance: "missing", Status: "unverified"},
+				Key:   k,
+				ID:    k,
+				Title: k,
+
+				Requirement: Requirement{Source: "missing", Provenance: "missing"},
 			}
 			order = append(order, k)
 		}
@@ -258,9 +260,14 @@ func buildThemes(r Report) []ThemeDossier {
 					evidence.Added += delta.Added
 					evidence.Deleted += delta.Deleted
 					evidence.Diff += delta.Diff
-					evidence.ManifestDiff += delta.ManifestDiff
 				}
 				evidence.Symbols = gitdiff.Symbols(evidence.Diff)
+				evidence.Layer, evidence.Binary = f.Layer, f.Binary
+				t := groups[k]
+				if t.SharedFiles == nil {
+					t.SharedFiles = make(map[string]gitdiff.File)
+				}
+				t.SharedFiles[f.Path] = evidence
 			}
 			files[k] = append(files[k], evidence)
 		}
@@ -271,22 +278,10 @@ func buildThemes(r Report) []ThemeDossier {
 		sub := r.Snapshot
 		sub.Files = files[k]
 		part := assess(sub)
-		t.Added, t.Deleted, t.Layers, t.APIChanges, t.SchemaChanges, t.Findings = part.Added, part.Deleted, part.Matrix, part.APIChanges, part.SchemaChanges, part.Findings
+		t.Added, t.Deleted, t.Layers, t.APIChanges, t.SchemaChanges = part.Added, part.Deleted, part.Matrix, part.APIChanges, part.SchemaChanges
 		t.Approach = Approach{Source: "derived", Provenance: "inferred", Summary: fmt.Sprintf("%d files changed across %d layers.", len(part.Files), len(part.Matrix))}
 		for _, f := range part.Files {
 			t.Files = append(t.Files, f.Path)
-			if f.Layer == "test" {
-				t.Verification.TestsTouched = unique(t.Verification.TestsTouched, f.Path)
-				for _, sym := range f.Symbols {
-					if strings.HasPrefix(sym.Name, "Test") && sym.Change != "removed" {
-						t.Verification.TestsTouched = unique(t.Verification.TestsTouched, sym.Name)
-					}
-				}
-			}
-		}
-		if len(t.Verification.TestsTouched) > 0 {
-			t.Verification.Source = "tests"
-			t.Verification.Provenance = "git"
 		}
 		for _, g := range []struct {
 			label string
@@ -302,7 +297,6 @@ func buildThemes(r Report) []ThemeDossier {
 			names := slices.DeleteFunc(l.Symbols, func(s string) bool { seen := seenSymbols[s]; seenSymbols[s] = true; return seen })
 			end := min(8, len(names))
 			l.Symbols, l.MoreSymbols = names[:end], names[end:]
-
 		}
 		deriveEvidence(t, part.Files)
 		t.TourStops = buildTourStops(part)
@@ -310,6 +304,84 @@ func buildThemes(r Report) []ThemeDossier {
 	}
 	out = applyRecords(out, r.Dossiers)
 	applySessions(out, r.Sessions)
+	enrichTickets(out, r.Connectors, r.Tickets)
+	return out
+}
+
+func enrichTickets(themes []ThemeDossier, connectors []extmcp.Connector, cache map[string]tickets.Context) {
+	patterns := []*regexp.Regexp{ticket}
+	seenPat := map[string]bool{extmcp.DefaultTicketPattern: true}
+	for _, c := range connectors {
+		if !c.Enabled {
+			continue
+		}
+		p := c.EffectivePattern()
+		if seenPat[p] {
+			continue
+		}
+		if re, err := regexp.Compile(p); err == nil {
+			patterns = append(patterns, re)
+			seenPat[p] = true
+		}
+	}
+	for i := range themes {
+		t := &themes[i]
+		seenID := map[string]bool{}
+		for _, id := range t.TicketIDs {
+			seenID[strings.ToUpper(strings.TrimSpace(id))] = true
+		}
+		scan := func(text string) {
+			if strings.TrimSpace(text) == "" {
+				return
+			}
+			for _, re := range patterns {
+				for _, m := range re.FindAllString(text, -1) {
+					m = strings.TrimSpace(m)
+					key := strings.ToUpper(m)
+					if key == "" || seenID[key] {
+						continue
+					}
+					seenID[key] = true
+					t.TicketIDs = append(t.TicketIDs, m)
+				}
+			}
+		}
+		scan(t.Key)
+		scan(t.Title)
+		scan(t.Requirement.Text)
+		for _, c := range t.Commits {
+			scan(c.Subject)
+			scan(c.Body)
+		}
+		for _, turn := range t.Turns {
+			scan(turn.Branch)
+			scan(turn.Prompt)
+			scan(turn.Summary)
+		}
+		if len(cache) == 0 || len(t.TicketIDs) == 0 {
+			continue
+		}
+		for _, id := range t.TicketIDs {
+			if ctx, ok := cache[strings.ToUpper(strings.TrimSpace(id))]; ok {
+				t.Tickets = append(t.Tickets, ctx)
+			}
+		}
+	}
+}
+
+// AllTicketIDs returns unique ticket IDs discovered across all themes in the report.
+func AllTicketIDs(r Report) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range r.Themes {
+		for _, id := range t.TicketIDs {
+			k := strings.ToUpper(strings.TrimSpace(id))
+			if k != "" && !seen[k] {
+				seen[k] = true
+				out = append(out, id)
+			}
+		}
+	}
 	return out
 }
 
@@ -327,156 +399,65 @@ func cleanThemeTitle(subject, key string) string {
 	return s
 }
 
+// A changed contract can live in an ordinary implementation file.
 func buildTourStops(part Report) []dossier.TourStop {
-	type candidate struct {
-		priority int
-		churn    int
-		stop     dossier.TourStop
+	roles := []string{"contract", "schema", "core", "ui", "config", "test", "docs"}
+	byRole := make(map[string][]dossier.TourStop)
+	rolesByLayer := map[string]string{"api-route": "contract", "db-migration": "schema", "frontend-ui": "ui", "config-infra": "config", "test": "test", "docs": "docs"}
+	descriptions := map[string]string{
+		"contract": "Follow the interface used by callers.",
+		"schema":   "Read the changes to the stored data model.",
+		"core":     "Follow the implementation that carries out the requested behavior.",
+		"ui":       "See how the change reaches the user interface.",
+		"config":   "See how the project configures or builds this behavior.",
+		"test":     "Read the cases that describe the expected behavior.",
+		"docs":     "Read the updated guidance for using the change.",
 	}
-	byFile := map[string]gitdiff.File{}
+	surfaces := map[string]Surface{}
+	surfaceRoles := map[string]string{}
+	for _, g := range []struct {
+		role  string
+		items []Surface
+	}{{"contract", part.APIChanges}, {"schema", part.SchemaChanges}} {
+		for _, item := range g.items {
+			if _, exists := surfaces[item.File]; !exists {
+				surfaces[item.File], surfaceRoles[item.File] = item, g.role
+			}
+		}
+	}
 	for _, f := range part.Files {
-		byFile[f.Path] = f
-	}
-	findingByFile := map[string]Finding{}
-	sevRank := map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
-	for _, fd := range part.Findings {
-		if fd.File == "" {
-			continue
+		role := rolesByLayer[f.Layer]
+		if role == "" {
+			role = "core"
 		}
-		if prev, ok := findingByFile[fd.File]; !ok || sevRank[fd.Severity] > sevRank[prev.Severity] {
-			findingByFile[fd.File] = fd
-		}
-	}
-	surfaceByFile := map[string]string{}
-	for _, s := range part.SchemaChanges {
-		if surfaceByFile[s.File] == "" {
-			surfaceByFile[s.File] = "Schema " + s.Change + " · " + s.Declaration
-		}
-	}
-	for _, s := range part.APIChanges {
-		if surfaceByFile[s.File] == "" {
-			surfaceByFile[s.File] = "API " + s.Change + " · " + s.Declaration
-		}
-	}
-
-	cands := make([]candidate, 0, len(part.Files))
-	var testCand *candidate
-	for _, f := range part.Files {
-		sym := ""
+		detail := fmt.Sprintf("+%d / -%d", f.Added, f.Deleted)
+		stop := dossier.TourStop{File: f.Path, Title: path.Base(f.Path)}
 		if len(f.Symbols) > 0 {
-			sym = f.Symbols[0].Name
+			sym := f.Symbols[0]
+			stop.Symbol = sym.Name
+			detail = strings.TrimSpace(sym.Change+" "+sym.Name) + " · " + detail
 		}
-		base := path.Base(f.Path)
-		churn := f.Added + f.Deleted
-		if f.Layer == "test" {
-			why := fmt.Sprintf("检查测试覆盖与核心断言（+%d / -%d）。", f.Added, f.Deleted)
-			if sym != "" {
-				why = fmt.Sprintf("检查 %s 等测试断言是否覆盖关键边界（+%d / -%d）。", sym, f.Added, f.Deleted)
-			}
-			c := candidate{
-				priority: 10,
-				churn:    churn,
-				stop: dossier.TourStop{
-					Title:   "测试验证：" + base,
-					File:    f.Path,
-					Symbol:  sym,
-					WhyLook: why,
-				},
-			}
-			if testCand == nil || c.churn > testCand.churn {
-				cp := c
-				testCand = &cp
-			}
-			continue
+		if surf, ok := surfaces[f.Path]; ok {
+			role = surfaceRoles[f.Path]
+			detail = surf.Change + " " + surf.Declaration + " · " + detail
 		}
-		if f.Layer == "docs" {
-			continue
-		}
-		prio := 30
-		title := "核心逻辑：" + base
-		why := fmt.Sprintf("抽查该文件的核心修改（+%d / -%d）。", f.Added, f.Deleted)
-		if sym != "" {
-			why = fmt.Sprintf("重点查看 %s 的逻辑变更与边界处理（+%d / -%d）。", sym, f.Added, f.Deleted)
-		}
-		if fd, ok := findingByFile[f.Path]; ok && sevRank[fd.Severity] >= 3 {
-			prio = 100 + sevRank[fd.Severity]
-			title = "风险边界：" + base
-			why = fd.Evidence
-			if fd.Question != "" {
-				why = fd.Evidence + " — " + fd.Question
-			}
-		} else if f.Layer == "db-migration" {
-			prio = 90
-			title = "数据结构迁移：" + base
-			if surf := surfaceByFile[f.Path]; surf != "" {
-				why = surf
-			} else {
-				why = "确认表结构变更可安全执行并兼顾已有数据。"
-			}
-		} else if f.Layer == "auth-security" {
-			prio = 85
-			title = "权限与安全边界：" + base
-			why = "确认鉴权条件、访问主体与隔离边界没有放宽。"
-		} else if f.Layer == "api-route" {
-			prio = 75
-			title = "接口契约：" + base
-			if surf := surfaceByFile[f.Path]; surf != "" {
-				why = surf
-			} else {
-				why = "确认对外路由、入参校验与返回结构保持兼容。"
-			}
-		} else if f.Layer == "config-infra" {
-			prio = 50
-			title = "配置与基础设施：" + base
-			why = "确认环境配置、依赖或部署参数改动符合预期。"
-		} else if f.Layer == "frontend-ui" {
-			prio = 40
-			title = "交互与视图：" + base
-		}
-		cands = append(cands, candidate{
-			priority: prio,
-			churn:    churn,
-			stop: dossier.TourStop{
-				Title:   title,
-				File:    f.Path,
-				Symbol:  sym,
-				WhyLook: why,
-			},
-		})
+		stop.Role, stop.WhyLook = role, descriptions[role]+" "+detail
+		byRole[role] = append(byRole[role], stop)
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].priority != cands[j].priority {
-			return cands[i].priority > cands[j].priority
+	// Represent different parts of the change before adding a second file of the same role.
+	selected := map[string]int{}
+	count := 0
+	for depth := 0; count < min(6, len(part.Files)); depth++ {
+		for _, role := range roles {
+			if depth < len(byRole[role]) && count < 6 {
+				selected[role]++
+				count++
+			}
 		}
-		if cands[i].churn != cands[j].churn {
-			return cands[i].churn > cands[j].churn
-		}
-		return cands[i].stop.File < cands[j].stop.File
-	})
-
-	maxNonTest := 4
-	if testCand != nil {
-		maxNonTest = 3
 	}
-	stops := make([]dossier.TourStop, 0, 4)
-	for i := 0; i < len(cands) && len(stops) < maxNonTest; i++ {
-		stops = append(stops, cands[i].stop)
-	}
-	if testCand != nil {
-		stops = append(stops, testCand.stop)
-	}
-	if len(stops) == 0 && len(part.Files) > 0 {
-		f := part.Files[0]
-		sym := ""
-		if len(f.Symbols) > 0 {
-			sym = f.Symbols[0].Name
-		}
-		stops = append(stops, dossier.TourStop{
-			Title:   path.Base(f.Path),
-			File:    f.Path,
-			Symbol:  sym,
-			WhyLook: fmt.Sprintf("查看本次改动内容（+%d / -%d）。", f.Added, f.Deleted),
-		})
+	var stops []dossier.TourStop
+	for _, role := range roles {
+		stops = append(stops, byRole[role][:selected[role]]...)
 	}
 	return stops
 }
@@ -539,9 +520,6 @@ func applyRecords(themes []ThemeDossier, rows []dossier.Dossier) []ThemeDossier 
 		t.Title = d.Theme
 		t.RecordKey = d.Key
 		t.RecordedBy = d.RecordedBy
-		if d.Decision != "" {
-			t.Decision = d.Decision
-		}
 		if d.UpdatedAt != "" {
 			t.UpdatedAt = d.UpdatedAt
 		}
@@ -560,30 +538,11 @@ func applyRecords(themes []ThemeDossier, rows []dossier.Dossier) []ThemeDossier 
 		if len(d.ApproachBullets) > 0 {
 			t.Approach.Highlights = append([]string(nil), d.ApproachBullets...)
 		}
-		if prov == "ai-draft" || d.VerificationMethod != "" || d.VerificationResult != "" || d.Uncovered != "" || (d.VerificationStatus != "" && d.VerificationStatus != "unverified") {
-			t.Verification.Provenance = prov
-			t.Verification.Method = d.VerificationMethod
-			t.Verification.Result = d.VerificationResult
-			t.Verification.Uncovered = d.Uncovered
-			if d.VerificationStatus != "" {
-				t.Verification.Status = d.VerificationStatus
-			}
-			t.Verification.Source = src
-			if d.VerificationRecorded {
-				t.Verification.Source = "dossier"
-				t.Verification.Provenance = "recorded"
-			}
-			if len(d.ExecutedChecks) > 0 {
-				t.Verification.Source = "verify"
-				t.Verification.Provenance = "recorded"
-			}
-			t.Verification.SessionChecks = d.ExecutedChecks
-		}
 		if len(d.TourStops) > 0 {
 			t.TourStops = append([]dossier.TourStop(nil), d.TourStops...)
 		}
 	}
-	// Surface standalone manual supervisor themes that have no git commits/files yet.
+	// Surface standalone guide notes that have no git commits/files yet.
 	for rIdx, d := range rows {
 		if used[rIdx] || len(d.Files) > 0 || len(d.Commits) > 0 {
 			continue
@@ -592,50 +551,28 @@ func applyRecords(themes []ThemeDossier, rows []dossier.Dossier) []ThemeDossier 
 		if key == "" {
 			key = d.Theme
 		}
-		decision := d.Decision
-		if decision == "" {
-			decision = "pending"
-		}
 		req := Requirement{Source: "missing", Provenance: "missing"}
 		if d.Requirement != "" {
 			req = Requirement{Text: d.Requirement, Source: "dossier", Provenance: "recorded"}
 		}
 		app := Approach{Source: "dossier", Provenance: "recorded", Summary: d.Approach, Highlights: append([]string(nil), d.ApproachBullets...)}
-		ver := Verification{
-			Method:     d.VerificationMethod,
-			Result:     d.VerificationResult,
-			Uncovered:  d.Uncovered,
-			Status:     d.VerificationStatus,
-			Source:     "dossier",
-			Provenance: "recorded",
-		}
+
 		if strings.HasPrefix(d.RecordedBy, "ai-") {
 			req.Source, req.Provenance = d.RecordedBy, "ai-draft"
 			app.Source, app.Provenance = d.RecordedBy, "ai-draft"
-			if !d.VerificationRecorded {
-				ver.Source, ver.Provenance = d.RecordedBy, "ai-draft"
-			}
-		}
-		ver.SessionChecks = d.ExecutedChecks
-		if ver.Status == "" {
-			ver.Status = "unverified"
-		}
-		if ver.Method == "" && ver.Result == "" && ver.Status == "unverified" {
-			ver.Source = "missing"
-			ver.Provenance = "missing"
 		}
 		themes = append([]ThemeDossier{{
-			ID:           d.ID,
-			Key:          key,
-			RecordKey:    d.Key,
-			Title:        d.Theme,
-			RecordedBy:   d.RecordedBy,
-			Decision:     decision,
-			UpdatedAt:    d.UpdatedAt,
-			Requirement:  req,
-			Approach:     app,
-			Verification: ver,
-			TourStops:    append([]dossier.TourStop(nil), d.TourStops...),
+			ID:         d.ID,
+			Key:        key,
+			RecordKey:  d.Key,
+			Title:      d.Theme,
+			RecordedBy: d.RecordedBy,
+
+			UpdatedAt:   d.UpdatedAt,
+			Requirement: req,
+			Approach:    app,
+
+			TourStops: append([]dossier.TourStop(nil), d.TourStops...),
 		}}, themes...)
 	}
 	return themes
@@ -789,95 +726,63 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 			if hits[a].score != hits[b].score {
 				return hits[a].score > hits[b].score
 			}
-			return hits[a].ep.EndedAt > hits[b].ep.EndedAt
+			first, _ := parseTimeFlex(hits[a].ep.EndedAt)
+			second, _ := parseTimeFlex(hits[b].ep.EndedAt)
+			return first.After(second)
 		})
-		if len(hits) > 3 {
-			hits = hits[:3]
-		}
-
-		// Record session provenance links (deduplicated).
-		seenRef := map[string]bool{}
+		seen := map[[3]string]bool{}
 		for _, h := range hits {
-			key := h.ep.Agent + ":" + h.ep.SessionID + ":" + h.ep.TurnID
-			if seenRef[key] {
+			ep := h.ep
+			key := [3]string{ep.Agent, ep.SessionID, ep.TurnID}
+			if seen[key] {
 				continue
 			}
-			seenRef[key] = true
-			ts := h.ep.EndedAt
+			seen[key] = true
+			ts := ep.StartedAt
 			if ts == "" {
-				ts = h.ep.StartedAt
+				ts = ep.EndedAt
 			}
-			t.Sessions = append(t.Sessions, SessionRef{
-				Agent:     h.ep.Agent,
-				SessionID: h.ep.SessionID,
-				TurnID:    h.ep.TurnID,
-				Timestamp: ts,
-				Prompt:    h.ep.Prompt,
+			t.Turns = append(t.Turns, TurnRef{
+				Agent: ep.Agent, SessionID: ep.SessionID, TurnID: ep.TurnID, Timestamp: ts,
+				Branch: ep.Branch, Prompt: ep.Prompt, Summary: ep.Summary, SummaryBullets: ep.SummaryBullets,
+				Files: ep.Files, Commits: ep.Commits, Checks: ep.Checks,
 			})
-		}
-
-		best := hits[0].ep
-		src := "session:" + best.Agent
-
-		// 1. Supplement Original Requirement if not explicitly recorded in a dossier.
-		if t.Requirement.Provenance != "ai-draft" && t.Requirement.Provenance != "recorded" && best.Prompt != "" {
-			t.Requirement = Requirement{
-				Text:       best.Prompt,
-				Source:     src,
-				Provenance: "session",
+			if len(t.Turns) == 6 {
+				break
 			}
 		}
-
-		// 2. Supplement Modification Approach if not explicitly recorded in a dossier.
-		if t.Approach.Provenance != "ai-draft" && t.Approach.Provenance != "recorded" && best.Summary != "" {
-			t.Approach.Summary = best.Summary
-			t.Approach.Source = src
-			t.Approach.Provenance = "session"
-			t.Approach.Highlights = slices.Clone(best.SummaryBullets)
+		sort.SliceStable(t.Turns, func(a, b int) bool {
+			first, _ := parseTimeFlex(t.Turns[a].Timestamp)
+			second, _ := parseTimeFlex(t.Turns[b].Timestamp)
+			return first.Before(second)
+		})
+		for _, turn := range t.Turns {
+			t.RunLogs = append(t.RunLogs, turn.Checks...)
 		}
-
-		// 3. Collect actual executed verification checks across matched episodes.
-		seenCmd := map[string]int{}
-		var checks []sessions.Check
-		for _, h := range hits {
-			for _, ck := range h.ep.Checks {
-				if idx, ok := seenCmd[ck.Command]; ok {
-					if current, ok := parseTimeFlex(checks[idx].Timestamp); ok {
-						if next, ok := parseTimeFlex(ck.Timestamp); ok && next.After(current) {
-							checks[idx] = ck
-						}
+		if t.UpdatedAt == "" {
+			t.UpdatedAt = t.Turns[len(t.Turns)-1].Timestamp
+		}
+		// Input and approach can come from different turns when a transcript
+		// contains a request in one turn and a recorded explanation in another.
+		for _, turn := range t.Turns {
+			if turn.Prompt != "" && t.Requirement.Provenance != "recorded" && t.Requirement.Provenance != "ai-draft" {
+				t.Requirement = Requirement{turn.Prompt, "session:" + turn.Agent, "session"}
+				if t.Key == "Working tree" && t.Title == t.Key && t.RecordedBy == "" {
+					line, _, _ := strings.Cut(turn.Prompt, "\n")
+					title := []rune(line)
+					if len(title) > 80 {
+						line = string(title[:80]) + "…"
 					}
-					continue
+					t.Title = line
 				}
-				seenCmd[ck.Command] = len(checks)
-				checks = append(checks, ck)
+				break
 			}
 		}
-		if len(checks) > 0 {
-			if len(t.Verification.SessionChecks) == 0 {
-				t.Verification.SessionChecks = checks[:min(6, len(checks))]
-			}
-			if t.Verification.Provenance != "ai-draft" && t.Verification.Provenance != "recorded" {
-				passed, failed := 0, 0
-				for _, ck := range checks {
-					if ck.Status == "passed" {
-						passed++
-					} else {
-						failed++
-					}
-				}
-				status := "passed"
-				if failed > 0 {
-					status = "failed"
-				}
-				t.Verification.Source = src
-				t.Verification.Provenance = "session"
-				t.Verification.Status = status
-				t.Verification.Method = fmt.Sprintf("会话中自动执行了 %d 项验证命令（详见下方验证记录）。", len(checks))
-				if failed == 0 {
-					t.Verification.Result = fmt.Sprintf("全部 %d 项验证命令执行通过。", passed)
-				} else {
-					t.Verification.Result = fmt.Sprintf("%d 项通过，%d 项失败。", passed, failed)
+		if t.Approach.Provenance != "recorded" && t.Approach.Provenance != "ai-draft" {
+			for _, turn := range slices.Backward(t.Turns) {
+				if turn.Summary != "" {
+					t.Approach = Approach{Summary: turn.Summary, Source: "session:" + turn.Agent, Provenance: "session", Highlights: slices.Clone(turn.SummaryBullets)}
+					break
 				}
 			}
 		}
@@ -888,7 +793,7 @@ var trailer = regexp.MustCompile(`(?i)^[\w-]+-by:\s*`)
 var planHeader = regexp.MustCompile(`(?i)^(?:#{1,6}\s*)?(?:test plan|testing|verification|验收)\s*[:：]\s*(.*)$`)
 
 func deriveEvidence(t *ThemeDossier, files []gitdiff.File) {
-	var reasoning, plan []string
+	var reasoning []string
 	for _, c := range t.Commits {
 		inPlan := false
 		var paragraph []string
@@ -903,7 +808,7 @@ func deriveEvidence(t *ThemeDossier, files []gitdiff.File) {
 			if m := planHeader.FindStringSubmatch(line); m != nil {
 				flush()
 				inPlan = true
-				line = m[1]
+				continue
 			}
 			if line == "" {
 				flush()
@@ -923,8 +828,9 @@ func deriveEvidence(t *ThemeDossier, files []gitdiff.File) {
 				line = strings.TrimSpace(line[2:])
 			}
 			if inPlan {
-				plan = unique(plan, line)
-			} else if bullet {
+				continue
+			}
+			if bullet {
 				flush()
 				reasoning = unique(reasoning, line)
 			} else {
@@ -933,77 +839,19 @@ func deriveEvidence(t *ThemeDossier, files []gitdiff.File) {
 		}
 		flush()
 	}
-	if len(plan) > 0 {
-		t.Verification.Method = strings.Join(plan, "\n")
-		t.Verification.Source = "commit"
-		t.Verification.Provenance = "git"
-	}
-	targets := map[string]gates.Target{}
-	details := append([]string(nil), t.Approach.Highlights...)
+	details := slices.Clone(t.Approach.Highlights)
 	for _, f := range files {
-		if path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path || strings.Contains(f.Path, "..") || strings.HasPrefix(f.Path, "-") {
-			continue
+		label := f.Path
+		if len(f.Symbols) > 0 {
+			label += " · " + f.Symbols[0].Name
 		}
-		var target gates.Target
-		switch {
-		case strings.HasSuffix(f.Path, "_test.go"):
-			target = gates.Target{Tool: "go", Path: path.Dir(f.Path)}
-			key := "go:" + target.Path
-			target.Tests = targets[key].Tests
-			for _, s := range f.Symbols {
-				if strings.HasPrefix(s.Name, "Test") && s.Change != "removed" {
-					target.Tests = unique(target.Tests, s.Name)
-				}
-			}
-			sort.Strings(target.Tests)
-		case strings.HasSuffix(f.Path, ".test.js"), strings.HasSuffix(f.Path, ".test.mjs"):
-			target = gates.Target{Tool: "node", Path: f.Path}
-		case strings.HasSuffix(f.Path, "Tests.swift"):
-			target = gates.Target{Tool: "swift", Path: "."}
-		default:
-			if f.Layer != "test" {
-				var names []string
-				for _, s := range f.Symbols {
-					if s.Change != "removed" && len(names) < 3 {
-						names = unique(names, s.Name)
-					}
-				}
-				label := f.Path
-				if len(names) > 0 {
-					label += " · " + strings.Join(names, ", ")
-				}
-				details = append(details, fmt.Sprintf("%s (+%d/-%d)", label, f.Added, f.Deleted))
-			}
-		}
-		if target.Tool != "" && f.Status != "D" {
-			targets[target.Tool+":"+target.Path] = target
-		}
+		details = append(details, fmt.Sprintf("%s (+%d/-%d)", label, f.Added, f.Deleted))
 	}
-	var keys []string
-	for k := range targets {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		target := targets[k]
-		if cmd := target.Command(); cmd != "" {
-			t.Verification.Targets = append(t.Verification.Targets, target)
-			t.Verification.TestCommands = append(t.Verification.TestCommands, cmd)
-			if len(t.Verification.Targets) == 4 {
-				break
-			}
-		}
-	}
-	if len(reasoning) == 0 && len(details) > 0 {
-		t.Approach.Summary = "本次修改集中在 " + strings.Split(details[0], " (+")[0] + "。"
-		t.Approach.Highlights = details[1:min(len(details), 6)]
-		return
-	}
-	points := append(reasoning, details...)
-	if len(points) > 0 {
-		t.Approach.Summary = points[0]
-		t.Approach.Highlights = points[1:min(len(points), 6)]
-	} else if len(t.Files) > 0 {
-		t.Approach.Summary = "变更涉及 " + strings.Join(t.Files[:min(3, len(t.Files))], "、")
+	if len(reasoning) > 0 {
+		t.Approach.Source, t.Approach.Provenance = "commit", "git"
+		t.Approach.Summary = reasoning[0]
+		t.Approach.Highlights = reasoning[1:min(7, len(reasoning))]
+	} else {
+		t.Approach.Highlights = details[:min(6, len(details))]
 	}
 }

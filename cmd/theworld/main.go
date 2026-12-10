@@ -9,19 +9,18 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/zzayne/theworld/internal/ai"
 	"github.com/zzayne/theworld/internal/analyzer"
-	"github.com/zzayne/theworld/internal/gates"
+	"github.com/zzayne/theworld/internal/extmcp"
 	"github.com/zzayne/theworld/internal/gitdiff"
 	"github.com/zzayne/theworld/internal/integrate"
 	"github.com/zzayne/theworld/internal/mcp"
-	"github.com/zzayne/theworld/internal/policy"
 	"github.com/zzayne/theworld/internal/sessions"
+	"github.com/zzayne/theworld/internal/tickets"
 	"github.com/zzayne/theworld/internal/ui"
 	skill "github.com/zzayne/theworld/skills/theworld"
 )
@@ -36,14 +35,14 @@ func main() {
 }
 func run(args []string) (int, error) {
 	if len(args) == 0 {
-		return 1, fmt.Errorf("usage: theworld init|freeze|check|ui|sessions|mcp|skill|version")
+		return 1, fmt.Errorf("usage: theworld ui|tour|freeze|sessions|connectors|mcp|skill|version")
 	}
 	ctx := context.Background()
 	switch args[0] {
-	case "init":
-		return initRepo(ctx, args[1:])
 	case "sessions":
 		return inspectSessions(ctx, args[1:])
+	case "connectors":
+		return manageConnectors(ctx, args[1:])
 	case "version":
 		fmt.Println("theworld 0.1.0")
 		return 0, nil
@@ -63,7 +62,7 @@ func run(args []string) (int, error) {
 			return 1, fmt.Errorf("unknown %s subcommand", args[0])
 		}
 		return 0, mcp.Serve(ctx, ".", os.Stdin, os.Stdout)
-	case "ui", "check", "freeze":
+	case "ui", "tour", "freeze":
 	default:
 		return 1, fmt.Errorf("unknown command %q", args[0])
 	}
@@ -71,7 +70,7 @@ func run(args []string) (int, error) {
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: theworld %s [options]\n", args[0])
 		fs.PrintDefaults()
-		fmt.Fprintln(fs.Output(), "Examples:\n  theworld freeze --since today\n  theworld freeze --since 7d --author me\n  theworld ui --since 2026-12-01 --until 2026-12-08")
+		fmt.Fprintln(fs.Output(), "Examples:\n  theworld tour --since today\n  theworld tour --since 7d --author me\n  theworld ui --since 2026-12-01 --until 2026-12-08")
 	}
 	var o gitdiff.Options
 	fs.StringVar(&o.Since, "since", "", "start of commit window (today, yesterday, 7d, or Git date)")
@@ -83,10 +82,9 @@ func run(args []string) (int, error) {
 	fs.IntVar(&o.Commits, "commits", 0, "number of commits back")
 	fs.BoolVar(&o.Staged, "staged", false, "index changes only")
 	fs.BoolVar(&o.NoSessions, "no-sessions", false, "disable automatic local agent session collection")
-	checks := fs.Bool("run-gates", false, "execute checkout verification commands")
-	audit := fs.Bool("ai", false, "request architectural brief")
+	fetchTickets := fs.Bool("fetch-tickets", false, "fetch uncached ticket context from configured external MCP connectors")
+	brief := fs.Bool("ai", false, "request architectural brief")
 	format := fs.String("format", "text", "text, json or markdown")
-	fail := fs.String("fail-on", "", "high or critical")
 	open := fs.Bool("open", false, "open UI in default browser")
 	port := fs.Int("port", 4173, "loopback port")
 	if e := fs.Parse(args[1:]); e != nil {
@@ -95,7 +93,7 @@ func run(args []string) (int, error) {
 		}
 		return 1, e
 	}
-	if fs.NArg() != 0 || (*fail != "" && *fail != "high" && *fail != "critical") || (*format != "text" && *format != "markdown" && *format != "json") {
+	if fs.NArg() != 0 || (*format != "text" && *format != "markdown" && *format != "json") {
 		return 1, fmt.Errorf("invalid arguments")
 	}
 	read := gitdiff.Read
@@ -117,14 +115,19 @@ func run(args []string) (int, error) {
 		}
 	}
 	r := analyzer.Analyze(s)
-	if *checks {
-		results, e := gates.Run(ctx, s.Root)
-		if e != nil {
-			return 1, e
+	if *fetchTickets {
+		if ids := analyzer.AllTicketIDs(r); len(ids) > 0 && len(s.Connectors) > 0 {
+			if _, err := tickets.FetchForIDs(ctx, s.Root, s.Connectors, ids, false); err != nil {
+				return 1, err
+			}
+			s.Tickets, e = tickets.LoadCache(ctx, s.Root)
+			if e != nil {
+				return 1, e
+			}
+			r = analyzer.Analyze(s)
 		}
-		r = r.WithGates(results)
 	}
-	if *audit {
+	if *brief {
 		r.Brief, e = ai.Brief(ctx, r)
 		if e != nil {
 			return 1, e
@@ -155,37 +158,9 @@ func run(args []string) (int, error) {
 	case "markdown":
 		fmt.Print(r.Markdown())
 	default:
-		plain := strings.NewReplacer("## ", "", "# ", "", "- [ ] ", "☐ ").Replace(r.Markdown())
-		if _, off := os.LookupEnv("NO_COLOR"); args[0] == "freeze" && !off && terminal(os.Stdout) {
-			plain = colorize(plain, r.Verdict)
-		}
-		fmt.Print(plain)
-	}
-	for _, g := range r.Gates {
-		if g.Status != "passed" {
-			return 1, nil
-		}
-	}
-	for _, f := range r.Findings {
-		if *fail != "" && (f.Severity == "critical" || *fail == "high" && f.Severity == "high") {
-			return 2, nil
-		}
+		fmt.Print(strings.NewReplacer("#### ", "", "### ", "", "## ", "", "# ", "", "**", "").Replace(r.Markdown()))
 	}
 	return 0, nil
-}
-
-func initRepo(ctx context.Context, args []string) (int, error) {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	force := fs.Bool("force", false, "replace existing policy")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	if fs.NArg() != 0 {
-		return 1, fmt.Errorf("unexpected init arguments")
-	}
-	data, err := policy.Init(ctx, ".", *force)
-	fmt.Print(data)
-	return 0, err
 }
 
 func inspectSessions(ctx context.Context, args []string) (int, error) {
@@ -244,10 +219,136 @@ func inspectSessions(ctx context.Context, args []string) (int, error) {
 		if branch == "" {
 			branch = "-"
 		}
-		fmt.Printf("  [%s] %s | branch=%s | files=%d checks=%d | %s\n", ep.Agent, ts, branch, len(ep.Files), len(ep.Checks), prompt)
+		fmt.Printf("  [%s %s] %s | branch=%s | files=%d commands=%d | %s\n", ep.Agent, ep.TurnID, ts, branch, len(ep.Files), len(ep.Checks), prompt)
 	}
 	return 0, nil
 }
+
+func manageConnectors(ctx context.Context, args []string) (int, error) {
+	sub := "list"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("connectors "+sub, flag.ContinueOnError)
+	format := fs.String("format", "text", "text or json")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0, nil
+		}
+		return 1, err
+	}
+	root, _ := gitdiff.Root(ctx, ".")
+	all, err := extmcp.Load(ctx, root)
+	if err != nil {
+		return 1, err
+	}
+	find := func(id string) (extmcp.Connector, error) {
+		for _, c := range all {
+			if c.ID == id || strings.EqualFold(c.Name, id) {
+				return c, nil
+			}
+		}
+		return extmcp.Connector{}, fmt.Errorf("connector %q not found", id)
+	}
+	switch sub {
+	case "list":
+		cfgPath, _ := extmcp.GlobalConfigPath()
+		safe := extmcp.Redacted(all)
+		if *format == "json" {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return 0, enc.Encode(map[string]any{"config_path": cfgPath, "connectors": safe})
+		}
+		fmt.Printf("Config: %s\n", cfgPath)
+		if len(safe) == 0 {
+			fmt.Println("No external MCP connectors configured.")
+			return 0, nil
+		}
+		for _, c := range safe {
+			state := "disabled"
+			if c.Enabled {
+				state = "enabled"
+			}
+			target := c.URL
+			if target == "" {
+				target = c.Command
+			}
+			fmt.Printf("  %-14s %-8s %-6s tool=%-18s pattern=%s  %s\n", c.ID, state, c.Transport, c.Tool, c.EffectivePattern(), target)
+		}
+		return 0, nil
+	case "discover":
+		if fs.NArg() != 1 {
+			return 1, fmt.Errorf("usage: theworld connectors discover <connector-id>")
+		}
+		c, err := find(fs.Arg(0))
+		if err != nil {
+			return 1, err
+		}
+		tools, err := extmcp.Discover(ctx, c)
+		if err != nil {
+			return 1, err
+		}
+		if *format == "json" {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return 0, enc.Encode(tools)
+		}
+		fmt.Printf("Tools on %s (%d):\n", c.Name, len(tools))
+		for _, t := range tools {
+			fmt.Printf("  - %s", t.Name)
+			if t.Description != "" {
+				fmt.Printf(" · %s", strings.ReplaceAll(t.Description, "\n", " "))
+			}
+			fmt.Println()
+		}
+		return 0, nil
+	case "test":
+		if fs.NArg() != 2 {
+			return 1, fmt.Errorf("usage: theworld connectors test <connector-id> <ticket-id>")
+		}
+		c, err := find(fs.Arg(0))
+		if err != nil {
+			return 1, err
+		}
+		res, err := tickets.FetchOne(ctx, c, fs.Arg(1))
+		if *format == "json" {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			if err != nil {
+				return 1, err
+			}
+			return 0, nil
+		}
+		if err != nil {
+			return 1, err
+		}
+		fmt.Printf("Ticket: %s\n", res.ID)
+		if res.Title != "" {
+			fmt.Printf("Title:  %s\n", res.Title)
+		}
+		if res.Status != "" {
+			fmt.Printf("Status: %s\n", res.Status)
+		}
+		if res.Priority != "" {
+			fmt.Printf("Priority: %s\n", res.Priority)
+		}
+		if res.Assignee != "" {
+			fmt.Printf("Assignee: %s\n", res.Assignee)
+		}
+		if res.URL != "" {
+			fmt.Printf("URL:    %s\n", res.URL)
+		}
+		if res.Summary != "" {
+			fmt.Printf("\n%s\n", res.Summary)
+		}
+		return 0, nil
+	default:
+		return 1, fmt.Errorf("usage: theworld connectors [list|discover <id>|test <id> <ticket-id>]")
+	}
+}
+
 func openBrowser(url string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -263,24 +364,4 @@ func openBrowser(url string) error {
 	}
 	go cmd.Wait()
 	return nil
-}
-
-var tokens = regexp.MustCompile(`(?:\+|-)\d+|\b(?:critical|high|medium|low|added|removed|modified)\b|API changes|Schema changes|Commits`)
-
-func colorize(s, verdict string) string {
-	colors := map[string]string{"critical": "31;1", "high": "31", "medium": "33", "low": "36", "added": "2", "removed": "2", "modified": "2"}
-	s = tokens.ReplaceAllStringFunc(s, func(v string) string {
-		color := colors[v]
-		if color == "" {
-			color = "36;1"
-			if v[0] == '+' {
-				color = "32"
-			} else if v[0] == '-' {
-				color = "31"
-			}
-		}
-		return "\033[" + color + "m" + v + "\033[0m"
-	})
-	badge := map[string]string{"CLEAR": "42;30", "HOLD": "41;97", "REVIEW_REQUIRED": "43;30"}[verdict]
-	return strings.Replace(s, verdict, "\033["+badge+"m "+verdict+" \033[0m", 1)
 }

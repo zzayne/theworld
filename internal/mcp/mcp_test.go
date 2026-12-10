@@ -12,42 +12,18 @@ import (
 )
 
 func TestProtocol(t *testing.T) {
-	in := strings.Join([]string{`{"jsonrpc":"2.0","id":1,"method":"initialize"}`, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"theworld_freeze","arguments":{"bad":1}}}`, "invalid"}, "\n")
+	in := strings.Join([]string{`{"jsonrpc":"2.0","id":1,"method":"initialize"}`, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"theworld_tour","arguments":{"bad":1}}}`, "invalid"}, "\n")
 	var b bytes.Buffer
 	if e := Serve(context.Background(), t.TempDir(), strings.NewReader(in), &b); e != nil {
 		t.Fatal(e)
 	}
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
-	if len(lines) != 4 {
+	if len(lines) != 4 || len(catalog) != 3 {
 		t.Fatal(b.String())
 	}
-	for i, s := range []string{"protocolVersion", "theworld_run_gates", "-32602", "-32700"} {
+	for i, s := range []string{"protocolVersion", "theworld_record_guide", "-32602", "-32700"} {
 		if !json.Valid([]byte(lines[i])) || !strings.Contains(lines[i], s) {
 			t.Fatal(lines[i])
-		}
-	}
-}
-
-func TestToolsAgainstWorkingTree(t *testing.T) {
-	d := t.TempDir()
-	cmd := exec.Command("git", "init", "-q", d)
-	if b, e := cmd.CombinedOutput(); e != nil {
-		t.Fatalf("%s: %v", b, e)
-	}
-	for p, v := range map[string]string{"migration.sql": "DROP TABLE demo;\n", ".theworld.json": `{"gates":[{"name":"Go","command":["go","version"]}]}`} {
-		if e := os.WriteFile(filepath.Join(d, p), []byte(v), 0600); e != nil {
-			t.Fatal(e)
-		}
-	}
-	var out bytes.Buffer
-	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"theworld_freeze","arguments":{}}}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"theworld_run_gates","arguments":{}}}`
-	if e := Serve(context.Background(), d, strings.NewReader(input), &out); e != nil {
-		t.Fatal(e)
-	}
-	for _, s := range []string{"HOLD", "migration.sql", "passed", "go version"} {
-		if !strings.Contains(out.String(), s) {
-			t.Fatal(out.String())
 		}
 	}
 }
@@ -85,19 +61,19 @@ func TestMultiRepoTools(t *testing.T) {
 		}
 		return r.Result.Content[0].Text
 	}
-	call("record_dossier", map[string]any{"theme": "Retire demo table", "requirement": "Remove demo data", "approach": "Apply forward migration", "approach_bullets": []string{"Drop demo table"}, "verification_method": "go test", "verification_result": "all checks passed", "verification_status": "passed", "uncovered": "Staging check pending", "tour_stops": []map[string]any{{"title": "Drop table migration", "file": "migration.sql", "why_look": "Confirm backup exists"}}, "files": []string{"migration.sql"}}, false)
-	md := call("freeze", map[string]any{}, false)
-	for _, want := range []string{"Retire demo table", "Remove demo data", "Apply forward migration", "go test", "all checks passed"} {
+	call("record_guide", map[string]any{"theme": "Retire demo table", "requirement": "Remove demo data", "approach": "Apply forward migration", "approach_bullets": []string{"Drop demo table"}, "tour_stops": []map[string]any{{"title": "Drop table migration", "file": "migration.sql", "role": "schema", "why_look": "Removes the retired table"}}, "files": []string{"migration.sql"}}, false)
+	md := call("tour", map[string]any{}, false)
+	for _, want := range []string{"Retire demo table", "Remove demo data", "Apply forward migration", "schema", "Removes the retired table"} {
 		if !strings.Contains(md, want) {
 			t.Fatal(md)
 		}
 	}
-	report := call("freeze", map[string]any{"format": "json"}, false)
-	if !json.Valid([]byte(report)) || !strings.Contains(report, "SchemaChanges") || !strings.Contains(report, "HOLD") {
+	report := call("tour", map[string]any{"format": "json"}, false)
+	if !json.Valid([]byte(report)) || !strings.Contains(report, "SchemaChanges") || !strings.Contains(report, "TourStops") {
 		t.Fatal(report)
 	}
 	file := call("file_diff", map[string]any{"path": "migration.sql"}, false)
-	for _, s := range []string{"DROP TABLE", "critical", "Symbols", "Layer", "Findings"} {
+	for _, s := range []string{"DROP TABLE", "Symbols", "Layer", "SchemaChanges"} {
 		if !strings.Contains(file, s) {
 			t.Fatal(file)
 		}
@@ -105,15 +81,11 @@ func TestMultiRepoTools(t *testing.T) {
 	if s := call("file_diff", map[string]any{"path": "absent"}, true); !strings.Contains(s, "404") {
 		t.Fatal(s)
 	}
-	call("init", map[string]any{}, false)
-	call("init", map[string]any{}, true)
-	call("init", map[string]any{"force": true}, false)
-	call("run_gates", map[string]any{}, false)
-	call("freeze", map[string]any{"dir": filepath.Join(repo, "absent")}, true)
+	call("tour", map[string]any{"dir": filepath.Join(repo, "absent")}, true)
 }
 
 func TestTimeScopeArguments(t *testing.T) {
-	for _, name := range []string{"theworld_freeze", "theworld_file_diff"} {
+	for _, name := range []string{"theworld_tour", "theworld_file_diff"} {
 		raw := map[string]string{"since": "today", "until": "now", "author": "me"}
 		if name == "theworld_file_diff" {
 			raw["path"] = "file"

@@ -1,147 +1,62 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>The World — 变更主题监理台</title>
-  <link rel="stylesheet" href="/style.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The World · AI 变更导览</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
 </head>
 <body>
-  <div id="app" class="app-shell">
-    <!-- Minimal 44px Header -->
-    <header class="topbar">
-      <div class="topbar-left">
-        <span class="brand">The World</span>
-        <span class="sep hide-xs">/</span>
-        <span id="repoMeta" class="repo-meta hide-xs">loading…</span>
-      </div>
-
-      <div class="topbar-right">
-        <div class="select-wrap">
-          <select id="scopeSelect" aria-label="范围">
-            <option value="working">工作区变更</option>
-            <option value="today">今天</option>
-            <option value="7d">近 7 天</option>
-            <option value="30d">近 30 天</option>
-            <option value="commits:20">最近 20 提交</option>
-          </select>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-        </div>
-
-        <div id="authorWrap" class="select-wrap hide-xs hidden">
-          <select id="authorSelect" aria-label="作者">
-            <option value="">全部作者</option>
-            <option value="me">只看我的</option>
-          </select>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-        </div>
-
-        <button id="langToggleBtn" class="btn btn-outline" type="button" title="Switch language / 切换语言">EN</button>
-        <button id="refreshBtn" class="btn btn-outline hide-xs" type="button" title="重新读取当前范围" data-i18n="refresh">刷新</button>
-        <button id="newThemeBtn" class="btn btn-outline" type="button" data-i18n="recordTheme">记录主题</button>
-        <button id="copyBriefBtn" class="btn btn-solid hide-xs" type="button" data-i18n="copyBrief">复制汇报</button>
-      </div>
-    </header>
-
-    <!-- 2-Pane Fixed Theme Shell -->
-    <div class="workspace">
-      <!-- LEFT FIXED THEME SIDEBAR -->
-      <aside id="sidebar" class="sidebar">
-        <div class="sidebar-head">
-          <div class="sidebar-title-row">
-            <div class="sidebar-title-group">
-              <h2 data-i18n="themesTitle">变更主题</h2>
-              <span id="themeCountBadge" class="count-num">0</span>
-            </div>
-            <span id="progressSummary" class="progress-num">已把关 0/0</span>
-          </div>
-
-          <label class="search-box">
-            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m20.5 20.5-3.8-3.8"/></svg>
-            <input id="searchInput" type="search" placeholder="筛选主题或编号" data-i18n-placeholder="searchPlaceholder" />
-          </label>
-
-          <div id="statusFilters" class="filter-tabs"></div>
-        </div>
-
-        <div id="themeList" class="theme-list scroll-thin"></div>
-      </aside>
-
-      <!-- PURE WHITE DOCUMENT CANVAS -->
-      <main id="mainCanvas" class="main-canvas">
-        <div id="dossierScroll" class="dossier-scroll scroll-thin">
-          <article id="dossierRoot" class="dossier-doc" aria-label="主题详情"></article>
-        </div>
-      </main>
-
-      <!-- RIGHT SLIDE-OVER GUIDED CODE TOUR DRAWER -->
-      <div id="drawerBackdrop" class="backdrop hidden"></div>
-      <section id="tourDrawer" class="drawer hidden" aria-label="重点代码导览">
-        <div class="drawer-head">
-          <div class="drawer-head-info">
-            <div class="drawer-meta">
-              <span id="drawerStopPill" class="drawer-stop-pill">1 / 1</span>
-              <span class="sep-dot">·</span>
-              <span id="drawerThemeRef" class="truncate"></span>
-            </div>
-            <h3 id="drawerTitle" class="drawer-title"></h3>
-          </div>
-          <div class="drawer-actions">
-            <button id="prevStopBtn" class="btn btn-outline" type="button" data-i18n="prevStop">上一站</button>
-            <button id="nextStopBtn" class="btn btn-outline" type="button" data-i18n="nextStop">下一站</button>
-            <button id="closeDrawerBtn" class="btn btn-icon btn-ghost" type="button" title="Esc">✕</button>
-          </div>
-        </div>
-
-        <div id="drawerBody" class="drawer-body scroll-thin"></div>
-      </section>
+  <header class="masthead">
+    <strong class="brand">The World</strong>
+    <span id="repo" class="repo"></span>
+    <div class="toolbar">
+      <select id="scope" data-label="scope"></select>
+      <select id="author" data-label="author" hidden></select>
+      <button id="connectorsBtn" data-text="connectors"></button>
+      <button id="refresh" data-text="refresh"></button>
+      <button id="lang" data-label="language"></button>
     </div>
-
-    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </header>
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-head"><h2 data-text="themes">变更主题</h2><span id="count"></span></div>
+      <input id="search" type="search" data-label="search" autocomplete="off">
+      <nav id="themes" data-label="themes"></nav>
+      <button id="newTheme" data-text="newTheme"></button>
+    </aside>
+    <main id="main">
+      <div class="page-tools">
+        <span data-text="walkthrough"></span>
+        <button id="copy" data-text="copy"></button>
+      </div>
+      <article id="document" aria-live="polite"></article>
+    </main>
   </div>
-
-  <!-- Record New Theme Modal -->
-  <div id="newModal" class="modal-backdrop hidden">
-    <form id="newThemeForm" class="modal-card">
-      <div class="modal-head">
-        <h3 data-i18n="newThemeTitle">记录新的变更主题</h3>
-        <button type="button" id="closeModalBtn" class="btn btn-ghost" data-i18n="cancel">取消</button>
-      </div>
-      <div class="form-grid-2">
-        <label class="field">
-          <span data-i18n="fieldKey">编号 / 模块</span>
-          <input name="key" placeholder="如 ENG-1042" data-i18n-placeholder="fieldKeyPlaceholder" class="input-flat" />
-        </label>
-        <label class="field">
-          <span data-i18n="fieldTitle">主题标题 *</span>
-          <input name="title" required placeholder="一句话说清这次做了什么" data-i18n-placeholder="fieldTitlePlaceholder" class="input-flat" />
-        </label>
-      </div>
-      <label class="field">
-        <span data-i18n="secRequirement">原始需求</span>
-        <textarea name="requirement" rows="2" placeholder="背景与验收目标" data-i18n-placeholder="fieldReqPlaceholder" class="input-flat"></textarea>
-      </label>
-      <label class="field">
-        <span data-i18n="secApproach">修改思路</span>
-        <textarea name="approach" rows="2" placeholder="核心改法与架构取舍" data-i18n-placeholder="fieldAppPlaceholder" class="input-flat"></textarea>
-      </label>
-      <label class="field">
-        <span data-i18n="secVerification">验收方式与结果</span>
-        <textarea name="verification" rows="2" placeholder="怎么验的、结果如何、还有什么边界未验" data-i18n-placeholder="fieldVerPlaceholder" class="input-flat"></textarea>
-      </label>
-      <div class="modal-foot">
-        <button type="submit" class="btn btn-solid btn-md" data-i18n="saveTheme">保存主题</button>
-      </div>
+  <dialog id="drawer" aria-labelledby="drawerTitle">
+    <header class="drawer-head"><div><small id="position"></small><h2 id="drawerTitle"></h2></div>
+      <div class="actions"><button id="prev" data-label="prev">←</button><button id="next" data-label="next">→</button><button id="close" data-label="close">×</button></div>
+    </header>
+    <div id="code"></div>
+  </dialog>
+  <dialog id="newDialog" aria-labelledby="newTitle">
+    <form id="newForm">
+      <h2 id="newTitle" data-text="newTheme"></h2>
+      <label><span data-text="key"></span><input name="key"></label>
+      <label><span data-text="title"></span><input name="theme" required></label>
+      <label><span data-text="input"></span><textarea name="requirement" rows="3"></textarea></label>
+      <label><span data-text="approach"></span><textarea name="approach" rows="3"></textarea></label>
+      <div class="actions"><button type="button" id="cancelNew" data-text="cancel"></button><button class="primary" data-text="save"></button></div>
     </form>
-  </div>
-
-  <template id="synthControlsTemplate">
-    <span class="synth-controls">
-      <select id="synthEngineSelect" class="btn btn-outline" aria-label="提炼引擎"></select>
-      <button type="button" id="synthThemeBtn" class="btn btn-outline">AI 提炼</button>
-    </span>
-  </template>
-
-  <script src="/app.js"></script>
+  </dialog>
+  <dialog id="connectorsDialog" aria-labelledby="connectorsTitle">
+    <header class="drawer-head">
+      <div><small id="connectorsPath"></small><h2 id="connectorsTitle" data-text="connectorsTitle"></h2></div>
+      <div class="actions"><button type="button" id="connectorsLang" data-label="language"></button><button type="button" id="closeConnectors" data-label="close">×</button></div>
+    </header>
+    <div id="connectorsBody" class="connectors-body"></div>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
 </body>
 </html>

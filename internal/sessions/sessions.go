@@ -2,7 +2,7 @@
 // (Codex, Claude Code, Antigravity) scoped strictly to a target repository
 // (including its active and archived git worktrees), extracting user
 // requirements, agent modification summaries, touched files, git branches,
-// and executed verification commands with observed results.
+// and observed command runs.
 package sessions
 
 import (
@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -22,11 +23,11 @@ import (
 	"time"
 )
 
-// Check represents a verification/test/build command actually executed by an agent.
+// Check describes an observed command run and its recorded output.
 type Check struct {
 	DurationMS int64  `json:"duration_ms,omitempty"`
 	Command    string `json:"command"`
-	Status     string `json:"status"` // "passed" | "failed"
+	Status     string `json:"status"` // "passed" | "failed" | "running"
 	Output     string `json:"output,omitempty"`
 	Timestamp  string `json:"timestamp,omitempty"`
 }
@@ -498,7 +499,7 @@ func pickBestPrompt(prompts []string) string {
 	}
 	// Prefer the first substantive request (the actual task origin) rather than
 	// concatenating unrelated later follow-ups.
-	return truncateRunes(substantive[0], 320)
+	return truncateRunes(substantive[0], 800)
 }
 
 func cleanPrompt(s string, maxRunes int) string {
@@ -541,8 +542,8 @@ func cleanSummary(s string) (string, []string) {
 		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
 			b := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "))
 			b = strings.ReplaceAll(b, "**", "")
-			if b != "" && len(bullets) < 5 {
-				bullets = append(bullets, truncateRunes(b, 180))
+			if b != "" && len(bullets) < 8 {
+				bullets = append(bullets, truncateRunes(b, 240))
 			}
 			continue
 		}
@@ -550,7 +551,7 @@ func cleanSummary(s string) (string, []string) {
 			continue
 		}
 		clean := strings.ReplaceAll(line, "**", "")
-		if len(paras) < 1 {
+		if len(paras) < 2 {
 			paras = append(paras, clean)
 		}
 	}
@@ -558,7 +559,7 @@ func cleanSummary(s string) (string, []string) {
 	if summary == "" && len(bullets) > 0 {
 		summary = bullets[0]
 	}
-	return truncateRunes(summary, 360), bullets
+	return truncateRunes(summary, 900), bullets
 }
 
 func truncateRunes(s string, maxRunes int) string {
@@ -607,63 +608,7 @@ var verificationCommands = []string{
 	"make test", "make check", "rspec", "phpunit", "mvn test", "gradle test",
 }
 
-func isVerificationCommand(cmd string) bool {
-	c := strings.ToLower(strings.TrimSpace(cmd))
-	for _, kw := range verificationCommands {
-		if strings.Contains(c, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-var (
-	cdPrefixRe   = regexp.MustCompile(`^(?:\(?\s*cd\s+[^\s&;]+\s*&&\s*)+`)
-	envPrefixRe  = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*=[^\s]+\s+)+`)
-	redirNoiseRe = regexp.MustCompile(`\s*(?:2>&1\s*)?(?:\|\s*(?:tail|head|grep|tee)\b.*|2>&1|>/dev/null)$`)
-)
-
-func compactCommand(line string) string {
-	s := strings.TrimSpace(line)
-	s = strings.TrimPrefix(s, "(")
-	s = strings.TrimSuffix(s, ")")
-	s = cdPrefixRe.ReplaceAllString(s, "")
-	s = envPrefixRe.ReplaceAllString(s, "")
-	s = redirNoiseRe.ReplaceAllString(s, "")
-	// Split chained shell commands and keep the verification segment.
-	for _, seg := range strings.Split(s, "&&") {
-		seg = strings.TrimSpace(seg)
-		if isVerificationCommand(seg) {
-			s = seg
-			break
-		}
-	}
-	return truncateRunes(strings.TrimSpace(s), 96)
-}
-
-func summarizeCommand(cmd string) string {
-	cmd = strings.TrimSpace(Redact(cmd))
-	var matched []string
-	for _, line := range strings.Split(cmd, "\n") {
-		l := strings.TrimSpace(line)
-		if isVerificationCommand(l) {
-			matched = append(matched, l)
-		}
-	}
-	if len(matched) > 0 {
-		for _, l := range matched {
-			if !strings.HasPrefix(l, "const ") && !strings.HasPrefix(l, "import ") {
-				return compactCommand(l)
-			}
-		}
-		if strings.Contains(strings.ToLower(cmd), "playwright") {
-			return "playwright e2e verification"
-		}
-		return compactCommand(matched[0])
-	}
-	first, _, _ := strings.Cut(cmd, "\n")
-	return compactCommand(first)
-}
+var envPrefixRe = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*=[^\s]+\s+)+`)
 
 func summarizeCheckOutput(out string) string {
 	out = strings.TrimSpace(Redact(out))
@@ -912,7 +857,7 @@ func parseCodexSession(ctx context.Context, path string, m repoMatcher) []Episod
 					}
 				}
 			case "user_message":
-				cleaned := cleanPrompt(ev.Message, 320)
+				cleaned := cleanPrompt(ev.Message, 800)
 				if cleaned != "" && !isBoilerplatePrompt(cleaned) {
 					prompts = addUnique(prompts, cleaned)
 					turnHadEdit = false
@@ -954,7 +899,7 @@ func parseCodexSession(ctx context.Context, path string, m repoMatcher) []Episod
 					return true
 				}
 				if item.Role == "user" {
-					cleaned := cleanPrompt(txt, 320)
+					cleaned := cleanPrompt(txt, 800)
 					if cleaned != "" && !isBoilerplatePrompt(cleaned) {
 						prompts = addUnique(prompts, cleaned)
 						turnHadEdit = false
@@ -1150,23 +1095,41 @@ func collectClaude(ctx context.Context, root string, m repoMatcher, cutoff time.
 		if ctx.Err() != nil || len(out) >= maxMatched {
 			break
 		}
-		ep, ok := parseClaudeSession(ctx, fe.path, m)
-		if ok {
-			out = append(out, ep)
-		}
+		out = append(out, parseClaudeSession(ctx, fe.path, m)...)
 	}
 	st.Matched = len(out)
 	return out, st
 }
 
-func parseClaudeSession(ctx context.Context, path string, m repoMatcher) (Episode, bool) {
+func parseClaudeSession(ctx context.Context, path string, m repoMatcher) []Episode {
 	ep := Episode{Agent: "claude", SessionPath: path}
 	matchedRoot := ""
 	pendingBash := map[string]string{}
-	var prompts []string
-	var editSummary string
-	var lastAssistant string
-	turnHadEdit := false
+	var turns []Episode
+	var reply string
+	didWork := false
+	flush := func() {
+		ep.Summary, ep.SummaryBullets = cleanSummary(reply)
+		if matchedRoot != "" && (ep.Prompt != "" || reply != "" || didWork) {
+			ep.TurnID = fmt.Sprintf("turn-%d", len(turns)+1)
+			turns = append(turns, ep)
+		}
+		ep = Episode{Agent: ep.Agent, SessionID: ep.SessionID, SessionPath: path, RepoRoot: ep.RepoRoot, Cwd: ep.Cwd, Branch: ep.Branch}
+		reply, didWork = "", false
+		clear(pendingBash)
+	}
+	userInput := func(input string) {
+		p := cleanPrompt(input, 800)
+		if isTrivialAck(p) || isBoilerplatePrompt(p) {
+			return
+		}
+		if didWork {
+			flush()
+		}
+		if ep.Prompt == "" {
+			ep.Prompt = p
+		}
+	}
 
 	scanJSONL(ctx, path, func(line []byte) bool {
 		var row struct {
@@ -1186,21 +1149,12 @@ func parseClaudeSession(ctx context.Context, path string, m repoMatcher) (Episod
 		if row.SessionID != "" && ep.SessionID == "" {
 			ep.SessionID = row.SessionID
 		}
-		if row.GitBranch != "" && ep.Branch == "" {
-			ep.Branch = row.GitBranch
-		}
 		if row.Cwd != "" && matchedRoot == "" {
 			ep.Cwd = row.Cwd
 			if root, ok := m.matchCwd(row.Cwd, ""); ok {
 				matchedRoot = root
 				ep.RepoRoot = m.repoRoot
 			}
-		}
-		if row.Timestamp != "" {
-			if ep.StartedAt == "" {
-				ep.StartedAt = row.Timestamp
-			}
-			ep.EndedAt = row.Timestamp
 		}
 
 		content := bytes.TrimSpace(row.Message.Content)
@@ -1212,11 +1166,7 @@ func parseClaudeSession(ctx context.Context, path string, m repoMatcher) (Episod
 			if content[0] == '"' {
 				var txt string
 				if json.Unmarshal(content, &txt) == nil {
-					cleaned := cleanPrompt(txt, 320)
-					if cleaned != "" && !isBoilerplatePrompt(cleaned) {
-						prompts = addUnique(prompts, cleaned)
-						turnHadEdit = false
-					}
+					userInput(txt)
 				}
 			} else if content[0] == '[' {
 				var blocks []struct {
@@ -1227,32 +1177,30 @@ func parseClaudeSession(ctx context.Context, path string, m repoMatcher) (Episod
 					Content   json.RawMessage `json:"content"`
 				}
 				if json.Unmarshal(content, &blocks) == nil {
+					var text []string
 					for _, b := range blocks {
 						if b.Type == "text" {
-							cleaned := cleanPrompt(b.Text, 320)
-							if cleaned != "" && !isBoilerplatePrompt(cleaned) {
-								prompts = addUnique(prompts, cleaned)
-								turnHadEdit = false
-							}
+							text = append(text, b.Text)
 						} else if b.Type == "tool_result" {
 							outText := decodeToolOutput(b.Content)
-							for _, h := range extractCommitHashes(outText) {
-								ep.Commits = addUnique(ep.Commits, h)
-								turnHadEdit = true
-							}
 							if cmd, ok := pendingBash[b.ToolUseID]; ok {
 								delete(pendingBash, b.ToolUseID)
-								if isVerificationCommand(cmd) {
-									ep.Checks = append(ep.Checks, Check{
-										Command:   summarizeCommand(cmd),
-										Status:    inferCheckStatus(outText, b.IsError),
-										Output:    summarizeCheckOutput(outText),
-										Timestamp: row.Timestamp,
-									})
+								didWork = true
+								if gitCommitCmdRe.MatchString(cmd) && !b.IsError {
+									for _, h := range extractCommitHashes(outText) {
+										ep.Commits = addUnique(ep.Commits, h)
+									}
 								}
+								ep.Checks = append(ep.Checks, Check{
+									Command:   Redact(cmd),
+									Status:    inferCheckStatus(outText, b.IsError),
+									Output:    summarizeCheckOutput(outText),
+									Timestamp: row.Timestamp,
+								})
 							}
 						}
 					}
+					userInput(strings.Join(text, "\n"))
 				}
 			}
 		} else if row.Type == "assistant" && content[0] == '[' {
@@ -1282,50 +1230,46 @@ func parseClaudeSession(ctx context.Context, path string, m repoMatcher) (Episod
 						if b.Name == "Bash" && inp.Command != "" && b.ID != "" {
 							pendingBash[b.ID] = inp.Command
 						}
-						if b.Name == "Edit" || b.Name == "Write" || b.Name == "MultiEdit" || b.Name == "NotebookEdit" {
-							turnHadEdit = true
+						if b.Name != "Edit" && b.Name != "Write" && b.Name != "MultiEdit" && b.Name != "NotebookEdit" {
+							continue
 						}
 						for _, fp := range []string{inp.FilePath, inp.Path} {
+							if matchedRoot == "" && !filepath.IsAbs(fp) {
+								continue
+							}
 							if rel := m.toRel(fp, matchedRoot); rel != "" {
 								if matchedRoot == "" {
 									matchedRoot = m.repoRoot
 									ep.RepoRoot = m.repoRoot
 								}
 								ep.Files = addUnique(ep.Files, rel)
+								didWork = true
 							}
 						}
 					}
 				}
 				if s := strings.TrimSpace(sb.String()); s != "" {
-					lastAssistant = s
-					if turnHadEdit {
-						editSummary = s
+					reply = s
+					for _, hash := range extractCommitHashes(s) {
+						ep.Commits = addUnique(ep.Commits, hash)
+						didWork = true
 					}
 				}
 			}
 		}
+		if row.GitBranch != "" {
+			ep.Branch = row.GitBranch
+		}
+		if row.Timestamp != "" {
+			if ep.StartedAt == "" {
+				ep.StartedAt = row.Timestamp
+			}
+			ep.EndedAt = row.Timestamp
+		}
 		return true
 	})
-
-	if matchedRoot == "" {
-		return Episode{}, false
-	}
-	ep.Prompt = pickBestPrompt(prompts)
-	rawSummary := editSummary
-	if rawSummary == "" {
-		rawSummary = lastAssistant
-	}
-	if rawSummary != "" {
-		ep.Summary, ep.SummaryBullets = cleanSummary(rawSummary)
-		for _, h := range extractCommitHashes(rawSummary) {
-			ep.Commits = addUnique(ep.Commits, h)
-		}
-	}
-	if ep.Prompt == "" && ep.Summary == "" && len(ep.Checks) == 0 {
-		return Episode{}, false
-	}
-	ep.Checks = dedupeChecks(ep.Checks, 6)
-	return ep, true
+	flush()
+	return turns
 }
 
 // ---------- 3. Antigravity (~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl) ----------
@@ -1403,7 +1347,11 @@ func parseAntigravityTranscript(path string, raw []byte, m repoMatcher) []Episod
 	var episodes []Episode
 	var cur *Episode
 	var pendingCmds []string
-	pendingTasks := map[string]string{}
+	type backgroundRun struct {
+		turn  *Episode
+		index int
+	}
+	pendingTasks := map[string]backgroundRun{}
 	var lastReply string
 
 	flush := func() {
@@ -1417,7 +1365,7 @@ func parseAntigravityTranscript(path string, raw []byte, m repoMatcher) []Episod
 			}
 		}
 		if len(cur.Files) > 0 || len(cur.Commits) > 0 || len(cur.Checks) > 0 {
-			cur.Checks = dedupeChecks(cur.Checks, 6)
+			cur.TurnID = fmt.Sprintf("turn-%d", len(episodes)+1)
 			episodes = append(episodes, *cur)
 		}
 		cur = nil
@@ -1454,7 +1402,7 @@ func parseAntigravityTranscript(path string, raw []byte, m repoMatcher) []Episod
 				flush()
 			}
 			if cur == nil {
-				p := cleanPrompt(prompt, 320)
+				p := cleanPrompt(prompt, 800)
 				if isTrivialAck(p) {
 					p = ""
 				}
@@ -1469,7 +1417,7 @@ func parseAntigravityTranscript(path string, raw []byte, m repoMatcher) []Episod
 				}
 			} else {
 				if cur.Prompt == "" {
-					if p := cleanPrompt(prompt, 320); p != "" && !isTrivialAck(p) {
+					if p := cleanPrompt(prompt, 800); p != "" && !isTrivialAck(p) {
 						cur.Prompt = p
 					}
 				}
@@ -1510,53 +1458,31 @@ func parseAntigravityTranscript(path string, raw []byte, m repoMatcher) []Episod
 			for _, h := range extractCommitHashes(row.Content) {
 				cur.Commits = addUnique(cur.Commits, h)
 			}
-			if len(pendingCmds) > 0 {
-				if bm := bgTaskStartRe.FindStringSubmatch(row.Content); bm != nil {
-					for _, cmd := range pendingCmds {
-						if isVerificationCommand(cmd) {
-							pendingTasks[bm[1]] = cmd
-						}
-					}
-				} else {
-					for _, cmd := range pendingCmds {
-						if isVerificationCommand(cmd) {
-							cur.Checks = append(cur.Checks, Check{
-								Command:   summarizeCommand(cmd),
-								Status:    inferCheckStatus(row.Content, false),
-								Output:    summarizeCheckOutput(row.Content),
-								Timestamp: row.CreatedAt,
-							})
-						}
-					}
-				}
-				pendingCmds = nil
-			}
-		case "SYSTEM_MESSAGE":
-			if cur == nil {
+			if len(pendingCmds) == 0 {
 				continue
 			}
+			cmd := pendingCmds[0]
+			pendingCmds = pendingCmds[1:]
+			ck := Check{Command: Redact(cmd), Timestamp: row.CreatedAt}
+			if bm := bgTaskStartRe.FindStringSubmatch(row.Content); bm != nil {
+				ck.Status = "running"
+				pendingTasks[bm[1]] = backgroundRun{cur, len(cur.Checks)}
+			} else {
+				ck.Status = inferCheckStatus(row.Content, false)
+				ck.Output = summarizeCheckOutput(row.Content)
+			}
+			cur.Checks = append(cur.Checks, ck)
+		case "SYSTEM_MESSAGE":
 			if mm := bgTaskFinishRe.FindStringSubmatch(row.Content); mm != nil {
-				taskID, body := mm[1], mm[2]
-				for _, h := range extractCommitHashes(body) {
-					cur.Commits = addUnique(cur.Commits, h)
-				}
-				if cmd, ok := pendingTasks[taskID]; ok {
-					delete(pendingTasks, taskID)
-					status := inferCheckStatus(body, false)
-					out := summarizeCheckOutput(body)
-					cur.Checks = append(cur.Checks, Check{
-						Command:   summarizeCommand(cmd),
-						Status:    status,
-						Output:    out,
-						Timestamp: row.CreatedAt,
-					})
-					if strings.Contains(strings.ToLower(cmd), "playwright") && !strings.Contains(strings.ToLower(summarizeCommand(cmd)), "playwright") {
-						cur.Checks = append(cur.Checks, Check{
-							Command:   "playwright e2e verification",
-							Status:    status,
-							Output:    out,
-							Timestamp: row.CreatedAt,
-						})
+				if run, ok := pendingTasks[mm[1]]; ok {
+					delete(pendingTasks, mm[1])
+					check := &run.turn.Checks[run.index]
+					check.Status = inferCheckStatus(mm[2], false)
+					check.Output = summarizeCheckOutput(mm[2])
+					if run.turn == cur {
+						for _, h := range extractCommitHashes(mm[2]) {
+							cur.Commits = addUnique(cur.Commits, h)
+						}
 					}
 				}
 			}

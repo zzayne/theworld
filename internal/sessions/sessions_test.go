@@ -86,6 +86,44 @@ func TestCodexDesktopTurnsAndExecutedChecks(t *testing.T) {
 	}
 }
 
+func TestAntigravityBackgroundCommandStaysWithItsTurn(t *testing.T) {
+	root := t.TempDir()
+	raw := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"Read the module list"}`,
+		`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls ` + root + `"}}]}`,
+		`{"type":"GENERIC","content":"task id: bg1"}`,
+		`{"type":"USER_INPUT","content":"Document the selected module"}`,
+		`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"` + filepath.Join(root, "module.md") + `"}}]}`,
+		`{"type":"SYSTEM_MESSAGE","content":"Task id \"bg1\" finished with result: modules"}`,
+	}, "\n")
+	turns := parseAntigravityTranscript("id/.system_generated/logs/transcript.jsonl", []byte(raw), newRepoMatcher(t.Context(), root, Options{}))
+	if len(turns) != 2 || turns[0].TurnID != "turn-1" || turns[1].TurnID != "turn-2" || len(turns[0].Checks) != 1 ||
+		turns[0].Checks[0].Output != "modules" || len(turns[1].Checks) != 0 {
+		t.Fatal(turns)
+	}
+}
+
+func TestClaudeCommandFollowedByTextBlock(t *testing.T) {
+	root := t.TempDir()
+	log := filepath.Join(root, "session.jsonl")
+	input := strings.Join([]string{
+		`{"type":"user","cwd":"` + root + `","sessionId":"s","gitBranch":"first","message":{"content":"List available modules"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","id":"cmd","input":{"command":"ls modules"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"cmd","content":"billing"}]}}`,
+		`{"type":"user","message":{"content":"ok"}}`,
+		`{"type":"user","gitBranch":"second","message":{"content":[{"type":"text","text":"Document billing"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"` + filepath.Join(root, "billing.md") + `"}}]}}`,
+	}, "\n")
+	if err := os.WriteFile(log, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	turns := parseClaudeSession(t.Context(), log, newRepoMatcher(t.Context(), root, Options{}))
+	if len(turns) != 2 || turns[0].Branch != "first" || turns[0].Checks[0].Command != "ls modules" || len(turns[0].Files) != 0 ||
+		turns[1].TurnID != "turn-2" || turns[1].Prompt != "Document billing" || turns[1].Branch != "second" || !slices.Equal(turns[1].Files, []string{"billing.md"}) {
+		t.Fatal(turns)
+	}
+}
+
 func TestCodexLegacyExitEvidence(t *testing.T) {
 	for _, tc := range []struct{ output, want string }{
 		{`{"output":"failed","metadata":{"exit_code":1}}`, "failed"},
@@ -209,7 +247,7 @@ func TestCollectCodexClaudeAntigravityAndRedact(t *testing.T) {
 	}
 
 	ag := byAgent["antigravity"]
-	if ag.Prompt != "Fix HEIC thumbnail decoding" || !slices.Contains(ag.Files, "internal/server/icloud.go") || len(ag.Checks) != 1 || ag.Checks[0].Status != "passed" {
+	if ag.TurnID != "turn-1" || ag.Prompt != "Fix HEIC thumbnail decoding" || !slices.Contains(ag.Files, "internal/server/icloud.go") || len(ag.Checks) != 1 || ag.Checks[0].Status != "passed" {
 		t.Fatalf("unexpected antigravity episode: %+v", ag)
 	}
 
@@ -284,7 +322,7 @@ func TestDotRepoNameAndWorktreeMatching(t *testing.T) {
 	}
 }
 
-func TestStripSystemReminderAndPickEditTurnSummary(t *testing.T) {
+func TestClaudeSplitsEditAndFollowupTurns(t *testing.T) {
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "app.demo-workflow")
 	if err := os.MkdirAll(repo, 0755); err != nil {
@@ -312,17 +350,22 @@ func TestStripSystemReminderAndPickEditTurnSummary(t *testing.T) {
 		ClaudeDir:      filepath.Join(tmp, "claude"),
 		AntigravityDir: filepath.Join(tmp, "none"),
 	})
-	if err != nil || len(eps) != 1 {
-		t.Fatalf("expected 1 episode, got %d (%v)", len(eps), err)
+	if err != nil || len(eps) != 2 {
+		t.Fatalf("expected 2 episodes, got %d (%v)", len(eps), err)
 	}
-	ep := eps[0]
+	followup, ep := eps[0], eps[1]
+	if ep.TurnID != "turn-1" || followup.TurnID != "turn-2" || !strings.Contains(followup.Prompt, "internal-only") ||
+		len(followup.Files) != 0 || len(followup.Checks) != 0 || ep.SessionID != followup.SessionID || ep.Branch != followup.Branch ||
+		ep.EndedAt >= followup.StartedAt {
+		t.Fatal(eps)
+	}
 	if strings.Contains(ep.Prompt, "system-reminder") || strings.Contains(ep.Prompt, "按推荐开工") || !strings.Contains(ep.Prompt, "Reject invalid entrance animations") {
 		t.Fatalf("expected cleaned substantive prompt, got %q", ep.Prompt)
 	}
 	if strings.Contains(ep.Summary, "不是内部功能") || strings.Contains(ep.Summary, "](internal/") || !strings.Contains(ep.Summary, "validate.go:42") {
 		t.Fatalf("expected edit-turn summary with cleaned markdown link, got %q", ep.Summary)
 	}
-	if len(ep.Checks) != 1 || ep.Checks[0].Command != "go test ./internal/pkg/..." || ep.Checks[0].Status != "passed" {
-		t.Fatalf("expected only compact go test check (ignoring ad-hoc swiftc), got %+v", ep.Checks)
+	if len(ep.Checks) != 2 || !strings.Contains(ep.Checks[0].Command, "go test ./internal/pkg/...") || ep.Checks[1].Command != "swiftc -O cr.swift -o cr" {
+		t.Fatalf("expected both observed Bash commands, got %+v", ep.Checks)
 	}
 }
