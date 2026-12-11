@@ -5,23 +5,20 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"net"
-	"net/http"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/zzayne/theworld/internal/ai"
 	"github.com/zzayne/theworld/internal/analyzer"
-	"github.com/zzayne/theworld/internal/extmcp"
 	"github.com/zzayne/theworld/internal/gitdiff"
 	"github.com/zzayne/theworld/internal/integrate"
-	"github.com/zzayne/theworld/internal/mcp"
+	"github.com/zzayne/theworld/internal/render"
 	"github.com/zzayne/theworld/internal/sessions"
-	"github.com/zzayne/theworld/internal/tickets"
-	"github.com/zzayne/theworld/internal/ui"
 	skill "github.com/zzayne/theworld/skills/theworld"
 )
 
@@ -33,46 +30,52 @@ func main() {
 	}
 	os.Exit(n)
 }
+
 func run(args []string) (int, error) {
 	if len(args) == 0 {
-		return 1, fmt.Errorf("usage: theworld ui|tour|freeze|sessions|connectors|mcp|skill|version")
+		return 1, fmt.Errorf("usage: theworld collect|render|skill|sessions|version")
 	}
 	ctx := context.Background()
 	switch args[0] {
+	case "collect":
+		return collect(ctx, args[1:])
+	case "render":
+		return renderHTML(ctx, args[1:])
 	case "sessions":
 		return inspectSessions(ctx, args[1:])
-	case "connectors":
-		return manageConnectors(ctx, args[1:])
 	case "version":
 		fmt.Println("theworld 0.1.0")
 		return 0, nil
-	case "skill", "mcp":
-		if len(args) >= 2 && args[1] == "install" {
-			return 0, integrate.Install(args[0], args[2:], os.Stdout)
-		}
-		if args[0] == "skill" && len(args) == 2 && args[1] == "print" {
-			b, e := skill.Read()
-			if e != nil {
-				return 1, e
-			}
-			_, e = os.Stdout.Write(b)
-			return 0, e
-		}
-		if args[0] != "mcp" || !(len(args) == 1 || len(args) == 2 && args[1] == "serve") {
-			return 1, fmt.Errorf("unknown %s subcommand", args[0])
-		}
-		return 0, mcp.Serve(ctx, ".", os.Stdin, os.Stdout)
-	case "ui", "tour", "freeze":
+	case "skill":
+		return skillCommand(args[1:])
 	default:
 		return 1, fmt.Errorf("unknown command %q", args[0])
 	}
-	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: theworld %s [options]\n", args[0])
-		fs.PrintDefaults()
-		fmt.Fprintln(fs.Output(), "Examples:\n  theworld tour --since today\n  theworld tour --since 7d --author me\n  theworld ui --since 2026-12-01 --until 2026-12-08")
+}
+
+func skillCommand(args []string) (int, error) {
+	if len(args) == 0 {
+		return 1, fmt.Errorf("usage: theworld skill install|print")
 	}
-	var o gitdiff.Options
+	switch args[0] {
+	case "install":
+		return 0, integrate.Install(args[1:], os.Stdout)
+	case "print":
+		if len(args) != 1 {
+			return 1, fmt.Errorf("usage: theworld skill print")
+		}
+		b, err := skill.Read()
+		if err != nil {
+			return 1, err
+		}
+		_, err = os.Stdout.Write(b)
+		return 0, err
+	default:
+		return 1, fmt.Errorf("unknown skill subcommand %q", args[0])
+	}
+}
+
+func addScope(fs *flag.FlagSet, o *gitdiff.Options) {
 	fs.StringVar(&o.Since, "since", "", "start of commit window (today, yesterday, 7d, or Git date)")
 	fs.StringVar(&o.Until, "until", "", "end of commit window (inclusive)")
 	fs.StringVar(&o.Author, "author", "", "Git author pattern, or me for the configured identity")
@@ -82,85 +85,201 @@ func run(args []string) (int, error) {
 	fs.IntVar(&o.Commits, "commits", 0, "number of commits back")
 	fs.BoolVar(&o.Staged, "staged", false, "index changes only")
 	fs.BoolVar(&o.NoSessions, "no-sessions", false, "disable automatic local agent session collection")
-	fetchTickets := fs.Bool("fetch-tickets", false, "fetch uncached ticket context from configured external MCP connectors")
-	brief := fs.Bool("ai", false, "request architectural brief")
-	format := fs.String("format", "text", "text, json or markdown")
-	open := fs.Bool("open", false, "open UI in default browser")
-	port := fs.Int("port", 4173, "loopback port")
-	if e := fs.Parse(args[1:]); e != nil {
-		if e == flag.ErrHelp {
+}
+
+func collect(ctx context.Context, args []string) (int, error) {
+	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
+	var o gitdiff.Options
+	addScope(fs, &o)
+	withDiff := fs.Bool("with-diff", false, "include unified diffs in the JSON payload")
+	file := fs.String("file", "", "return one changed file, including its diff")
+	format := fs.String("format", "json", "json or markdown")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
 			return 0, nil
 		}
-		return 1, e
+		return 1, err
 	}
-	if fs.NArg() != 0 || (*format != "text" && *format != "markdown" && *format != "json") {
+	if fs.NArg() != 0 || (*format != "json" && *format != "markdown") {
 		return 1, fmt.Errorf("invalid arguments")
 	}
-	read := gitdiff.Read
-	if args[0] == "ui" {
-		read = gitdiff.ReadWorkbench
+	snap, err := gitdiff.Read(ctx, ".", o)
+	if err != nil {
+		return 1, err
 	}
-	s, e := read(ctx, ".", o)
-	if e != nil {
-		return 1, e
+	report := analyzer.Analyze(snap)
+	if *format == "markdown" && *file == "" && !*withDiff {
+		fmt.Print(report.Markdown())
+		return 0, nil
 	}
-	// When launching the interactive UI with no explicit scope flags and a clean
-	// working tree, automatically surface recent themes (today, then last 20 commits).
-	if args[0] == "ui" && (o == gitdiff.Options{} || o == gitdiff.Options{NoSessions: true}) && len(s.Files) == 0 && len(s.Commits) == 0 {
+	payload, err := analyzer.Collect(report, analyzer.CollectOptions{WithDiff: *withDiff, File: *file})
+	if err != nil {
+		return 1, err
+	}
+	if *format == "markdown" {
+		fmt.Print(fileMarkdown(payload))
+		return 0, nil
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return 0, enc.Encode(payload)
+}
+
+func fileMarkdown(p analyzer.CollectPayload) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n%s · %d files (+%d / -%d)\n", p.Repo, p.Range, len(p.Files), p.Added, p.Deleted)
+	for _, f := range p.Files {
+		fmt.Fprintf(&b, "\n## `%s`\n\n%s · +%d / -%d\n", f.Path, f.Layer, f.Added, f.Deleted)
+		for _, s := range f.Symbols {
+			fmt.Fprintf(&b, "- %s %s\n", s.Change, s.Name)
+		}
+		if f.Diff != "" {
+			fmt.Fprintf(&b, "\n```diff\n%s```\n", f.Diff)
+		}
+	}
+	return b.String()
+}
+
+func renderHTML(ctx context.Context, args []string) (int, error) {
+	fs := flag.NewFlagSet("render", flag.ContinueOnError)
+	var o gitdiff.Options
+	addScope(fs, &o)
+	in := fs.String("in", "", "guide JSON file, or - for stdin")
+	out := fs.String("out", "", "HTML path, or - for stdout")
+	lang := fs.String("lang", "", "zh or en")
+	open := fs.Bool("open", false, "open the HTML file in the default browser")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0, nil
+		}
+		return 1, err
+	}
+	if fs.NArg() != 0 || (*lang != "" && *lang != "zh" && *lang != "en") {
+		return 1, fmt.Errorf("invalid arguments")
+	}
+	if *out == "-" && *open {
+		return 1, fmt.Errorf("--open cannot be combined with --out -")
+	}
+	guide, err := readGuide(*in)
+	if err != nil {
+		return 1, err
+	}
+	explicit := o != (gitdiff.Options{}) && o != (gitdiff.Options{NoSessions: true})
+	snap, err := gitdiff.Read(ctx, ".", o)
+	if err != nil {
+		return 1, err
+	}
+	if !explicit && len(snap.Files) == 0 && len(snap.Commits) == 0 {
 		for _, fallback := range []gitdiff.Options{{Since: "today", NoSessions: o.NoSessions}, {Commits: 20, NoSessions: o.NoSessions}} {
-			if alt, err := read(ctx, ".", fallback); err == nil && (len(alt.Commits) > 0 || len(alt.Files) > 0) {
-				s = alt
+			alt, err := gitdiff.Read(ctx, ".", fallback)
+			if err == nil && (len(alt.Commits) > 0 || len(alt.Files) > 0) {
+				snap = alt
 				break
 			}
 		}
 	}
-	r := analyzer.Analyze(s)
-	if *fetchTickets {
-		if ids := analyzer.AllTicketIDs(r); len(ids) > 0 && len(s.Connectors) > 0 {
-			if _, err := tickets.FetchForIDs(ctx, s.Root, s.Connectors, ids, false); err != nil {
-				return 1, err
-			}
-			s.Tickets, e = tickets.LoadCache(ctx, s.Root)
-			if e != nil {
-				return 1, e
-			}
-			r = analyzer.Analyze(s)
-		}
+	report := analyzer.Analyze(snap)
+	page, err := render.Render(report, guide, render.Meta{Branch: repoBranch(ctx, snap.Root), Language: *lang})
+	if err != nil {
+		return 1, err
 	}
-	if *brief {
-		r.Brief, e = ai.Brief(ctx, r)
-		if e != nil {
-			return 1, e
-		}
+	if *out == "-" {
+		_, err = io.WriteString(os.Stdout, page)
+		return 0, err
 	}
-	if args[0] == "ui" {
-		l, e := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
-		if e != nil {
-			return 1, e
-		}
-		host := l.Addr().String()
-		fmt.Fprintln(os.Stderr, "The World at http://"+host)
-		if *open {
-			if err := openBrowser("http://" + host); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			}
-		}
-		srv := http.Server{Handler: ui.Handler(r, host), ReadHeaderTimeout: 5 * time.Second}
-		return 0, srv.Serve(l)
+	path, err := writePage(page, *out, renderName(snap.Root))
+	if err != nil {
+		return 1, err
 	}
-	switch *format {
-	case "json":
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if e = enc.Encode(r); e != nil {
-			return 1, e
+	fmt.Println(path)
+	if *open {
+		u := url.URL{Scheme: "file", Path: path}
+		if err := openBrowser(u.String()); err != nil {
+			return 1, err
 		}
-	case "markdown":
-		fmt.Print(r.Markdown())
-	default:
-		fmt.Print(strings.NewReplacer("#### ", "", "### ", "", "## ", "", "# ", "", "**", "").Replace(r.Markdown()))
 	}
 	return 0, nil
+}
+
+func readGuide(path string) (*render.GuideInput, error) {
+	if path == "" {
+		return nil, nil
+	}
+	var r io.Reader
+	if path == "-" {
+		r = os.Stdin
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	var guide render.GuideInput
+	if err := json.NewDecoder(r).Decode(&guide); err != nil {
+		return nil, fmt.Errorf("guide json: %w", err)
+	}
+	return &guide, nil
+}
+
+func writePage(page, out, repo string) (string, error) {
+	path := out
+	if path == "" {
+		path = filepath.Join(os.TempDir(), fmt.Sprintf("theworld-%s-%s.html", repo, time.Now().Format("20060102-150405")))
+		for i := 1; ; i++ {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				break
+			}
+			path = filepath.Join(os.TempDir(), fmt.Sprintf("theworld-%s-%s-%d.html", repo, time.Now().Format("20060102-150405"), i))
+		}
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(abs, []byte(page), 0644); err != nil {
+		return "", err
+	}
+	return abs, nil
+}
+
+func renderName(root string) string {
+	name := filepath.Base(root)
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if out == "" {
+		return "repo"
+	}
+	return out
+}
+
+func repoBranch(ctx context.Context, root string) string {
+	if root == "" {
+		return ""
+	}
+	for _, args := range [][]string{
+		{"symbolic-ref", "--quiet", "--short", "HEAD"},
+		{"rev-parse", "--short", "HEAD"},
+	} {
+		c := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+		b, err := c.Output()
+		if err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return ""
 }
 
 func inspectSessions(ctx context.Context, args []string) (int, error) {
@@ -171,6 +290,9 @@ func inspectSessions(ctx context.Context, args []string) (int, error) {
 			return 0, nil
 		}
 		return 1, err
+	}
+	if fs.NArg() != 0 || (*format != "text" && *format != "json") {
+		return 1, fmt.Errorf("invalid arguments")
 	}
 	root, err := gitdiff.Root(ctx, ".")
 	if err != nil {
@@ -224,140 +346,15 @@ func inspectSessions(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-func manageConnectors(ctx context.Context, args []string) (int, error) {
-	sub := "list"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub = args[0]
-		args = args[1:]
-	}
-	fs := flag.NewFlagSet("connectors "+sub, flag.ContinueOnError)
-	format := fs.String("format", "text", "text or json")
-	if err := fs.Parse(args); err != nil {
-		if err == flag.ErrHelp {
-			return 0, nil
-		}
-		return 1, err
-	}
-	root, _ := gitdiff.Root(ctx, ".")
-	all, err := extmcp.Load(ctx, root)
-	if err != nil {
-		return 1, err
-	}
-	find := func(id string) (extmcp.Connector, error) {
-		for _, c := range all {
-			if c.ID == id || strings.EqualFold(c.Name, id) {
-				return c, nil
-			}
-		}
-		return extmcp.Connector{}, fmt.Errorf("connector %q not found", id)
-	}
-	switch sub {
-	case "list":
-		cfgPath, _ := extmcp.GlobalConfigPath()
-		safe := extmcp.Redacted(all)
-		if *format == "json" {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			return 0, enc.Encode(map[string]any{"config_path": cfgPath, "connectors": safe})
-		}
-		fmt.Printf("Config: %s\n", cfgPath)
-		if len(safe) == 0 {
-			fmt.Println("No external MCP connectors configured.")
-			return 0, nil
-		}
-		for _, c := range safe {
-			state := "disabled"
-			if c.Enabled {
-				state = "enabled"
-			}
-			target := c.URL
-			if target == "" {
-				target = c.Command
-			}
-			fmt.Printf("  %-14s %-8s %-6s tool=%-18s pattern=%s  %s\n", c.ID, state, c.Transport, c.Tool, c.EffectivePattern(), target)
-		}
-		return 0, nil
-	case "discover":
-		if fs.NArg() != 1 {
-			return 1, fmt.Errorf("usage: theworld connectors discover <connector-id>")
-		}
-		c, err := find(fs.Arg(0))
-		if err != nil {
-			return 1, err
-		}
-		tools, err := extmcp.Discover(ctx, c)
-		if err != nil {
-			return 1, err
-		}
-		if *format == "json" {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			return 0, enc.Encode(tools)
-		}
-		fmt.Printf("Tools on %s (%d):\n", c.Name, len(tools))
-		for _, t := range tools {
-			fmt.Printf("  - %s", t.Name)
-			if t.Description != "" {
-				fmt.Printf(" · %s", strings.ReplaceAll(t.Description, "\n", " "))
-			}
-			fmt.Println()
-		}
-		return 0, nil
-	case "test":
-		if fs.NArg() != 2 {
-			return 1, fmt.Errorf("usage: theworld connectors test <connector-id> <ticket-id>")
-		}
-		c, err := find(fs.Arg(0))
-		if err != nil {
-			return 1, err
-		}
-		res, err := tickets.FetchOne(ctx, c, fs.Arg(1))
-		if *format == "json" {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(res)
-			if err != nil {
-				return 1, err
-			}
-			return 0, nil
-		}
-		if err != nil {
-			return 1, err
-		}
-		fmt.Printf("Ticket: %s\n", res.ID)
-		if res.Title != "" {
-			fmt.Printf("Title:  %s\n", res.Title)
-		}
-		if res.Status != "" {
-			fmt.Printf("Status: %s\n", res.Status)
-		}
-		if res.Priority != "" {
-			fmt.Printf("Priority: %s\n", res.Priority)
-		}
-		if res.Assignee != "" {
-			fmt.Printf("Assignee: %s\n", res.Assignee)
-		}
-		if res.URL != "" {
-			fmt.Printf("URL:    %s\n", res.URL)
-		}
-		if res.Summary != "" {
-			fmt.Printf("\n%s\n", res.Summary)
-		}
-		return 0, nil
-	default:
-		return 1, fmt.Errorf("usage: theworld connectors [list|discover <id>|test <id> <ticket-id>]")
-	}
-}
-
-func openBrowser(url string) error {
+func openBrowser(target string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", url)
+		cmd = exec.Command("cmd", "/c", "start", "", target)
 	case "darwin":
-		cmd = exec.Command("open", url)
+		cmd = exec.Command("open", target)
 	default:
-		cmd = exec.Command("xdg-open", url)
+		cmd = exec.Command("xdg-open", target)
 	}
 	if err := cmd.Start(); err != nil {
 		return err

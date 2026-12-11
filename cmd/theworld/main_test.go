@@ -9,13 +9,9 @@ import (
 	"testing"
 
 	"github.com/zzayne/theworld/internal/analyzer"
-	"github.com/zzayne/theworld/internal/dossier"
-	"github.com/zzayne/theworld/internal/extmcp"
-	"github.com/zzayne/theworld/internal/testutil"
-	"github.com/zzayne/theworld/internal/tickets"
 )
 
-func runOutput(t *testing.T, args ...string) []byte {
+func runOutput(t *testing.T, args ...string) (int, []byte, error) {
 	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "stdout")
 	if err != nil {
@@ -23,118 +19,120 @@ func runOutput(t *testing.T, args ...string) []byte {
 	}
 	orig := os.Stdout
 	os.Stdout = f
-	defer func() {
-		os.Stdout = orig
-		f.Close()
-	}()
-	if code, err := run(args); err != nil || code != 0 {
-		t.Fatalf("%v: exit %d, %v", args, code, err)
-	}
+	code, runErr := run(args)
+	os.Stdout = orig
+	f.Close()
 	b, err := os.ReadFile(f.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return code, b, runErr
+}
+
+func mustRun(t *testing.T, args ...string) []byte {
+	t.Helper()
+	code, b, err := runOutput(t, args...)
+	if err != nil || code != 0 {
+		t.Fatalf("%v: exit %d, %v\n%s", args, code, err, b)
+	}
 	return b
 }
 
-func TestConnectorsAndFetchTickets(t *testing.T) {
-	const secret = "cli-ticket-credential"
-	t.Setenv("THEWORLD_CONNECTORS_FILE", filepath.Join(t.TempDir(), "connectors.json"))
-	t.Setenv("THEWORLD_NO_SESSIONS", "1")
-	dir := t.TempDir()
-	t.Chdir(dir)
-	if err := exec.Command("git", "init", "-q").Run(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile("preview.go", []byte("package preview\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := dossier.Save(t.Context(), dir, dossier.Dossier{Theme: "ENG-42 Preview", Files: []string{"preview.go"}}, "human"); err != nil {
-		t.Fatal(err)
-	}
-	conn := extmcp.Connector{ID: "tracker", Enabled: true, URL: testutil.TicketMCP(t, "Bearer "+secret),
-		Headers: map[string]string{"Authorization": "Bearer " + secret}, Tool: "lookup", Arguments: map[string]any{"issue_key": "{{ticket}}"}}
-	if _, err := extmcp.Upsert(conn); err != nil {
-		t.Fatal(err)
-	}
-	runJSON := func(out any, args ...string) {
-		t.Helper()
-		data := runOutput(t, args...)
-		if strings.Contains(string(data), secret) {
-			t.Fatalf("%v exposed the connector credential", args)
-		}
-		if err := json.Unmarshal(data, out); err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-	}
-	var cfg extmcp.Config
-	runJSON(&cfg, "connectors", "list", "--format", "json")
-	if len(cfg.Connectors) != 1 || cfg.Connectors[0].ID != conn.ID || cfg.Connectors[0].Headers["Authorization"] != "Bearer "+extmcp.SecretMask {
-		t.Fatal("expected a masked tracker connector")
-	}
-	var tools []extmcp.ToolInfo
-	runJSON(&tools, "connectors", "discover", "--format", "json", conn.ID)
-	if len(tools) != 1 || tools[0].Name != conn.Tool {
-		t.Fatalf("tools: %+v", tools)
-	}
-	var trial tickets.Context
-	runJSON(&trial, "connectors", "test", "--format", "json", conn.ID, "ENG-99")
-	if trial.ID != "ENG-99" || trial.Title != "Details for ENG-99" {
-		t.Fatalf("trial: %+v", trial)
-	}
-	var offline, fetched analyzer.Report
-	runJSON(&offline, "tour", "--format", "json")
-	if len(offline.Themes) != 1 || len(offline.Themes[0].Tickets) != 0 {
-		t.Fatalf("expected an uncached theme: %+v", offline.Themes)
-	}
-	runJSON(&fetched, "tour", "--fetch-tickets", "--format", "json")
-	if len(fetched.Themes) != 1 || len(fetched.Themes[0].Tickets) != 1 {
-		t.Fatalf("expected one attached ticket: %+v", fetched.Themes)
-	}
-	got := fetched.Themes[0].Tickets[0]
-	if got.ID != "ENG-42" || got.Title != "Details for ENG-42" || got.ConnectorID != conn.ID {
-		t.Fatalf("fetched ticket: %+v", got)
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Test", "GIT_COMMITTER_NAME=Test", "GIT_AUTHOR_EMAIL=t@example.org", "GIT_COMMITTER_EMAIL=t@example.org")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s %v", args, out, err)
 	}
 }
 
-func TestTourAndAliasOutput(t *testing.T) {
+func TestCollectAndRender(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	if err := exec.Command("git", "init", "-q").Run(); err != nil {
+	git(t, dir, "init", "-q")
+	if err := os.WriteFile("preview.go", []byte("package preview\nfunc Show() {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("go.mod", []byte("module demo\n"), 0600); err != nil {
+	git(t, dir, "add", "preview.go")
+	git(t, dir, "commit", "-qm", "ENG-42 add preview")
+	var payload analyzer.CollectPayload
+	if err := json.Unmarshal(mustRun(t, "collect", "--no-sessions", "--commits", "1"), &payload); err != nil {
 		t.Fatal(err)
 	}
-	outputs := map[string]string{}
-	for _, command := range []string{"tour", "freeze"} {
-		for _, format := range []string{"text", "markdown", "json"} {
-			b := runOutput(t, command, "--format", format)
-			if len(b) == 0 || strings.Contains(string(b), "\033") || format == "json" && !json.Valid(b) {
-				t.Fatal(format, string(b))
-			}
-			if command == "tour" {
-				outputs[format] = string(b)
-			} else if string(b) != outputs[format] {
-				t.Fatalf("alias differs for %s", format)
-			}
+	if len(payload.Files) != 1 || payload.Files[0].Diff != "" || payload.Files[0].Path != "preview.go" {
+		t.Fatalf("light collect: %+v", payload.Files)
+	}
+	if len(payload.TicketIDs) != 1 || payload.TicketIDs[0] != "ENG-42" {
+		t.Fatalf("tickets: %+v", payload.TicketIDs)
+	}
+	full := mustRun(t, "collect", "--no-sessions", "--commits", "1", "--file", "preview.go")
+	if err := json.Unmarshal(full, &payload); err != nil || !strings.Contains(payload.Files[0].Diff, "func Show") {
+		t.Fatalf("file collect: %s %v", full, err)
+	}
+	out := filepath.Join(t.TempDir(), "tour.html")
+	guide := filepath.Join(t.TempDir(), "guide.json")
+	if err := os.WriteFile(guide, []byte(`{"title":"Preview","language":"zh","themes":[{"title":"Preview card","key":"ENG-42","input":"Show a preview","tickets":[{"id":"ENG-42","title":"Preview ticket","status":"Open"}],"tour_stops":[{"title":"Show","role":"core","file":"preview.go","why_look":"Entry point"}]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := strings.TrimSpace(string(mustRun(t, "render", "--no-sessions", "--commits", "1", "--in", guide, "--out", out)))
+	if path != out {
+		t.Fatalf("path %q", path)
+	}
+	html, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(html)
+	for _, want := range []string{"<!DOCTYPE html>", "func Show", "Preview ticket", "Entry point", "Show a preview", "theworld-data", "为什么变更", "Why this changed"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("html missing %q", want)
 		}
+	}
+	next := filepath.Join(t.TempDir(), "tour-new.html")
+	nextGuide := filepath.Join(t.TempDir(), "guide-new.json")
+	if err := os.WriteFile(nextGuide, []byte(`{"title":"Preview","language":"zh","themes":[{"title":"Preview card","key":"ENG-42","why":"Callers need a preview","core_idea":"One function owns the preview","outputs":["Show renders the preview"],"reliability":{"summary":"No test run recorded","verified":["Function is committed"],"caveats":["No browser check"]},"tour_stops":[{"title":"Show","role":"core","file":"preview.go","summary":"This is the preview entry"}]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "render", "--no-sessions", "--commits", "1", "--in", nextGuide, "--out", next)
+	nextPage, err := os.ReadFile(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Callers need a preview", "One function owns the preview", "Show renders the preview", "No test run recorded", "This is the preview entry", "输出与可靠性"} {
+		if !strings.Contains(string(nextPage), want) {
+			t.Fatalf("new guide html missing %q", want)
+		}
+	}
+	if strings.Contains(page, `src="http`) || strings.Contains(page, "googleapis") {
+		t.Fatal("external reference")
+	}
+	stdout := string(mustRun(t, "render", "--no-sessions", "--commits", "1", "--out", "-"))
+	if !strings.HasPrefix(stdout, "<!DOCTYPE html>") {
+		t.Fatal(stdout[:min(80, len(stdout))])
+	}
+	code, _, err := runOutput(t, "render", "--out", "-", "--open")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "--open") {
+		t.Fatalf("expected --open conflict, code %d err %v", code, err)
 	}
 }
 
-func TestCommitFlag(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Chdir(t.TempDir())
-	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "--allow-empty", "-qm", "root"}} {
-		if err := exec.Command("git", args...).Run(); err != nil {
-			t.Fatal(err)
-		}
-	}
+func TestCommitFlagAndVersion(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	git(t, dir, "init", "-q")
+	git(t, dir, "commit", "--allow-empty", "-qm", "root")
 	hash, err := exec.Command("git", "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, err := run([]string{"tour", "--no-sessions", "--commit", strings.TrimSpace(string(hash))}); err != nil || code != 0 {
-		t.Fatal(code, err)
+	mustRun(t, "collect", "--no-sessions", "--commit", strings.TrimSpace(string(hash)))
+	if !strings.Contains(string(mustRun(t, "version")), "theworld 0.1.0") {
+		t.Fatal("version")
+	}
+	code, _, err := runOutput(t, "tour")
+	if code == 0 || err == nil {
+		t.Fatal("old command still accepted")
 	}
 }

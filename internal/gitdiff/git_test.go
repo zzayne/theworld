@@ -56,21 +56,18 @@ func TestRealSnapshots(t *testing.T) {
 		t.Fatal(s)
 	}
 	run("commit", "-qm", "second", "-m", "Requirement: Handle changes\n\nVerification: verified locally")
-	h, err := History(context.Background(), dir, 0)
-	if err != nil || h.RepoName != filepath.Base(dir) || h.Branch == "" || len(h.Commits) != 2 || len(h.Authors) != 1 || h.Authors[0] != "Test" {
-		t.Fatal(h, err)
+	span := get(Options{Commits: 2})
+	if len(span.Commits) != 2 {
+		t.Fatal(span.Commits)
 	}
-	for _, c := range h.Commits {
+	for _, c := range span.Commits {
 		snap := get(Options{Commit: c.Hash})
-		if c.FilesChanged != 1 || c.Added != snap.Files[0].Added || c.Deleted != snap.Files[0].Deleted || snap.Commits[0].Hash != c.Hash || snap.Range != "commit "+c.ShortHash {
+		short := strings.TrimPrefix(snap.Range, "commit ")
+		if len(snap.Files) != 1 || snap.Files[0].Added < 0 || !strings.HasPrefix(c.Hash, short) || snap.Commits[0].Hash != c.Hash {
 			t.Fatal(c, snap)
 		}
 	}
 	run("checkout", "--detach", "-q")
-	limited, err := History(context.Background(), dir, 1)
-	if err != nil || len(limited.Commits) != 1 || limited.Branch != limited.Commits[0].ShortHash {
-		t.Fatal(limited, err)
-	}
 	for _, o := range []Options{{Commit: "HEAD"}, {Base: "HEAD^", Head: "HEAD"}, {Commits: 1}} {
 		s = get(o)
 		if len(s.Commits) != 1 || s.Commits[0].Subject != "second" || s.Commits[0].Author != "Test" || len(s.Commits[0].Hash) < 40 || s.Commits[0].Date == "" || !strings.Contains(s.Commits[0].Body, "\n\nVerification:") || len(s.Commits[0].Files) != 1 || s.Commits[0].Files[0] != "a.go" {

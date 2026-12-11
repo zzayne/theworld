@@ -9,12 +9,40 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zzayne/theworld/internal/dossier"
-	"github.com/zzayne/theworld/internal/extmcp"
 	"github.com/zzayne/theworld/internal/gitdiff"
 	"github.com/zzayne/theworld/internal/sessions"
-	"github.com/zzayne/theworld/internal/tickets"
 )
+
+// TourStop is one reading stop in cognitive order.
+type TourStop struct {
+	Title   string `json:"title"`
+	Role    string `json:"role,omitempty"` // contract|schema|core|ui|config|test|docs
+	File    string `json:"file"`
+	Symbol  string `json:"symbol,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	WhyLook string `json:"why_look,omitempty"`
+}
+
+// Description also reads stops written by earlier versions of the skill.
+func (s TourStop) Description() string {
+	if strings.TrimSpace(s.Summary) != "" {
+		return s.Summary
+	}
+	return s.WhyLook
+}
+
+// TicketInfo is display context supplied by an agent. It has no network or cache behavior.
+type TicketInfo struct {
+	ID       string `json:"id"`
+	Title    string `json:"title,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Priority string `json:"priority,omitempty"`
+	Assignee string `json:"assignee,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	Body     string `json:"body,omitempty"`
+	Source   string `json:"source,omitempty"`
+}
 
 type Requirement struct{ Text, Source, Provenance string }
 type Approach struct {
@@ -38,6 +66,8 @@ type ThemeDossier struct {
 	ID, Key, Title, RecordedBy, RecordKey string
 	UpdatedAt                             string
 	TicketIDs, Files                      []string
+	TestFiles                             []string `json:"test_files,omitempty"`
+	Outputs                               []string `json:"outputs,omitempty"`
 	Commits                               []gitdiff.Commit
 	Added, Deleted                        int
 	Layers                                []Impact
@@ -47,17 +77,17 @@ type ThemeDossier struct {
 
 	// SharedFiles holds the theme-specific diff when several themes touch the same path.
 	SharedFiles map[string]gitdiff.File `json:"shared_files,omitempty"`
-	TourStops   []dossier.TourStop
-	Turns       []TurnRef         `json:"turns,omitempty"`
-	RunLogs     []sessions.Check  `json:"run_logs,omitempty"`
-	Tickets     []tickets.Context `json:"tickets,omitempty"`
+	TourStops   []TourStop
+	Turns       []TurnRef        `json:"turns,omitempty"`
+	RunLogs     []sessions.Check `json:"run_logs,omitempty"`
+	Tickets     []TicketInfo     `json:"tickets,omitempty"`
 }
 
 var ticket = regexp.MustCompile(`\b[A-Z]{2,10}-\d+\b`)
 var pr = regexp.MustCompile(`#\d+\b`)
 var scope = regexp.MustCompile(`(?m)^\w+\(([^()\n]+)\)!?:\s*`)
 var motivation = regexp.MustCompile(`(?im)^(?:#{1,6}[ \t]+)?(?:original requirement|requirements?|motivation|why|原始需求|需求)(?:[ \t]*[:：][ \t]*|[ \t]*\n)([^\n]+)`)
-var metadata = regexp.MustCompile(`(?i)^(?:[\w-]+-by:|co-authored-by:|test(?:ing| plan)?[: ]|verification[: ]|#{1,6}\s|[-*] \[|验收|修改思路)`)
+var metadata = regexp.MustCompile(`(?i)^(?:[\w-]+-by:|co-authored-by:|test(?:ing| plan)?[: ]|verification[: ]|#{1,6}\s|[-*] \[|测试|验证|修改思路)`)
 
 func commitRequirement(c gitdiff.Commit) (string, int) {
 	if m := motivation.FindStringSubmatch(c.Body); m != nil {
@@ -230,16 +260,6 @@ func buildThemes(r Report) []ThemeDossier {
 			k := module(f.Path)
 			if len(r.Commits) == 0 {
 				k = "Working tree"
-				var latest string
-				for _, d := range r.Dossiers {
-					if slices.Contains(d.Files, f.Path) && len(d.Commits) == 0 && d.UpdatedAt > latest {
-						latest = d.UpdatedAt
-						k = d.Key
-						if k == "" {
-							k = d.Theme
-						}
-					}
-				}
 			}
 			ks = []string{k}
 		}
@@ -279,16 +299,11 @@ func buildThemes(r Report) []ThemeDossier {
 		sub.Files = files[k]
 		part := assess(sub)
 		t.Added, t.Deleted, t.Layers, t.APIChanges, t.SchemaChanges = part.Added, part.Deleted, part.Matrix, part.APIChanges, part.SchemaChanges
-		t.Approach = Approach{Source: "derived", Provenance: "inferred", Summary: fmt.Sprintf("%d files changed across %d layers.", len(part.Files), len(part.Matrix))}
+		t.Outputs = SummarizeOutputs(part.Files, part.APIChanges, part.SchemaChanges, "en")
 		for _, f := range part.Files {
 			t.Files = append(t.Files, f.Path)
-		}
-		for _, g := range []struct {
-			label string
-			items []Surface
-		}{{"API", part.APIChanges}, {"Schema", part.SchemaChanges}} {
-			for _, x := range g.items[:min(4, len(g.items))] {
-				t.Approach.Highlights = unique(t.Approach.Highlights, g.label+": "+x.Change+" "+x.Declaration)
+			if f.Layer == "test" {
+				t.TestFiles = append(t.TestFiles, f.Path)
 			}
 		}
 		seenSymbols := map[string]bool{}
@@ -298,32 +313,16 @@ func buildThemes(r Report) []ThemeDossier {
 			end := min(8, len(names))
 			l.Symbols, l.MoreSymbols = names[:end], names[end:]
 		}
-		deriveEvidence(t, part.Files)
-		t.TourStops = buildTourStops(part)
+		readCommitApproach(t)
+		t.TourStops = buildTourStops(part.Files, part.APIChanges, part.SchemaChanges)
 		out = append(out, *t)
 	}
-	out = applyRecords(out, r.Dossiers)
 	applySessions(out, r.Sessions)
-	enrichTickets(out, r.Connectors, r.Tickets)
+	enrichTickets(out)
 	return out
 }
 
-func enrichTickets(themes []ThemeDossier, connectors []extmcp.Connector, cache map[string]tickets.Context) {
-	patterns := []*regexp.Regexp{ticket}
-	seenPat := map[string]bool{extmcp.DefaultTicketPattern: true}
-	for _, c := range connectors {
-		if !c.Enabled {
-			continue
-		}
-		p := c.EffectivePattern()
-		if seenPat[p] {
-			continue
-		}
-		if re, err := regexp.Compile(p); err == nil {
-			patterns = append(patterns, re)
-			seenPat[p] = true
-		}
-	}
+func enrichTickets(themes []ThemeDossier) {
 	for i := range themes {
 		t := &themes[i]
 		seenID := map[string]bool{}
@@ -334,16 +333,14 @@ func enrichTickets(themes []ThemeDossier, connectors []extmcp.Connector, cache m
 			if strings.TrimSpace(text) == "" {
 				return
 			}
-			for _, re := range patterns {
-				for _, m := range re.FindAllString(text, -1) {
-					m = strings.TrimSpace(m)
-					key := strings.ToUpper(m)
-					if key == "" || seenID[key] {
-						continue
-					}
-					seenID[key] = true
-					t.TicketIDs = append(t.TicketIDs, m)
+			for _, m := range ticket.FindAllString(text, -1) {
+				m = strings.TrimSpace(m)
+				key := strings.ToUpper(m)
+				if key == "" || seenID[key] {
+					continue
 				}
+				seenID[key] = true
+				t.TicketIDs = append(t.TicketIDs, m)
 			}
 		}
 		scan(t.Key)
@@ -357,14 +354,6 @@ func enrichTickets(themes []ThemeDossier, connectors []extmcp.Connector, cache m
 			scan(turn.Branch)
 			scan(turn.Prompt)
 			scan(turn.Summary)
-		}
-		if len(cache) == 0 || len(t.TicketIDs) == 0 {
-			continue
-		}
-		for _, id := range t.TicketIDs {
-			if ctx, ok := cache[strings.ToUpper(strings.TrimSpace(id))]; ok {
-				t.Tickets = append(t.Tickets, ctx)
-			}
 		}
 	}
 }
@@ -400,54 +389,50 @@ func cleanThemeTitle(subject, key string) string {
 }
 
 // A changed contract can live in an ordinary implementation file.
-func buildTourStops(part Report) []dossier.TourStop {
+// DefaultTourStops orders changed files from interface and schema through docs.
+func DefaultTourStops(files []gitdiff.File, apiChanges, schemaChanges []Surface) []TourStop {
+	return buildTourStops(files, apiChanges, schemaChanges)
+}
+
+func buildTourStops(files []gitdiff.File, apiChanges, schemaChanges []Surface) []TourStop {
 	roles := []string{"contract", "schema", "core", "ui", "config", "test", "docs"}
-	byRole := make(map[string][]dossier.TourStop)
+	byRole := make(map[string][]TourStop)
 	rolesByLayer := map[string]string{"api-route": "contract", "db-migration": "schema", "frontend-ui": "ui", "config-infra": "config", "test": "test", "docs": "docs"}
-	descriptions := map[string]string{
-		"contract": "Follow the interface used by callers.",
-		"schema":   "Read the changes to the stored data model.",
-		"core":     "Follow the implementation that carries out the requested behavior.",
-		"ui":       "See how the change reaches the user interface.",
-		"config":   "See how the project configures or builds this behavior.",
-		"test":     "Read the cases that describe the expected behavior.",
-		"docs":     "Read the updated guidance for using the change.",
-	}
 	surfaces := map[string]Surface{}
 	surfaceRoles := map[string]string{}
 	for _, g := range []struct {
 		role  string
 		items []Surface
-	}{{"contract", part.APIChanges}, {"schema", part.SchemaChanges}} {
+	}{{"contract", apiChanges}, {"schema", schemaChanges}} {
 		for _, item := range g.items {
 			if _, exists := surfaces[item.File]; !exists {
 				surfaces[item.File], surfaceRoles[item.File] = item, g.role
 			}
 		}
 	}
-	for _, f := range part.Files {
+	for _, f := range files {
 		role := rolesByLayer[f.Layer]
 		if role == "" {
 			role = "core"
 		}
 		detail := fmt.Sprintf("+%d / -%d", f.Added, f.Deleted)
-		stop := dossier.TourStop{File: f.Path, Title: path.Base(f.Path)}
+		stop := TourStop{File: f.Path, Title: path.Base(f.Path)}
 		if len(f.Symbols) > 0 {
 			sym := f.Symbols[0]
 			stop.Symbol = sym.Name
-			detail = strings.TrimSpace(sym.Change+" "+sym.Name) + " · " + detail
+			detail = changeLabel(sym.Change, sym.Name)
 		}
 		if surf, ok := surfaces[f.Path]; ok {
 			role = surfaceRoles[f.Path]
-			detail = surf.Change + " " + surf.Declaration + " · " + detail
+			detail = changeLabel(surf.Change, surf.Declaration)
 		}
-		stop.Role, stop.WhyLook = role, descriptions[role]+" "+detail
+		stop.Role, stop.Summary = role, detail
 		byRole[role] = append(byRole[role], stop)
 	}
 	// Represent different parts of the change before adding a second file of the same role.
 	selected := map[string]int{}
 	count := 0
-	for depth := 0; count < min(6, len(part.Files)); depth++ {
+	for depth := 0; count < min(6, len(files)); depth++ {
 		for _, role := range roles {
 			if depth < len(byRole[role]) && count < 6 {
 				selected[role]++
@@ -455,127 +440,11 @@ func buildTourStops(part Report) []dossier.TourStop {
 			}
 		}
 	}
-	var stops []dossier.TourStop
+	var stops []TourStop
 	for _, role := range roles {
 		stops = append(stops, byRole[role][:selected[role]]...)
 	}
 	return stops
-}
-
-func matchRecord(t ThemeDossier, d dossier.Dossier) int {
-	key := strings.EqualFold(d.Key, t.Key) || d.Theme == t.Title
-	for _, c := range t.Commits {
-		for _, hash := range d.Commits {
-			if len(hash) >= 7 && strings.HasPrefix(c.Hash, hash) {
-				if key {
-					return 5
-				}
-				return 4
-			}
-		}
-	}
-	if len(d.Commits) > 0 {
-		return 0
-	}
-	for _, p := range d.Files {
-		if slices.Contains(t.Files, p) {
-			if key {
-				return 3
-			}
-			return 1
-		}
-	}
-	if key && (len(d.Files) == 0 || len(t.Commits) > 0) {
-		return 2
-	}
-	return 0
-}
-func applyRecords(themes []ThemeDossier, rows []dossier.Dossier) []ThemeDossier {
-	type match struct {
-		weight int
-		record dossier.Dossier
-	}
-	matches := make([]match, len(themes))
-	used := make([]bool, len(rows))
-	for rIdx, d := range rows {
-		index, score := -1, 0
-		for i, t := range themes {
-			if n := matchRecord(t, d); n > score {
-				index, score = i, n
-			} else if n > 0 && n == score {
-				index = -1
-			}
-		}
-		if index >= 0 && (score > matches[index].weight || score == matches[index].weight && d.UpdatedAt > matches[index].record.UpdatedAt) {
-			matches[index] = match{score, d}
-			used[rIdx] = true
-		}
-	}
-	for i, m := range matches {
-		if m.weight == 0 {
-			continue
-		}
-		t := &themes[i]
-		d := m.record
-		t.Title = d.Theme
-		t.RecordKey = d.Key
-		t.RecordedBy = d.RecordedBy
-		if d.UpdatedAt != "" {
-			t.UpdatedAt = d.UpdatedAt
-		}
-		src, prov := "dossier", "recorded"
-		if strings.HasPrefix(d.RecordedBy, "ai-") {
-			src, prov = d.RecordedBy, "ai-draft"
-		}
-		if d.Requirement != "" {
-			t.Requirement = Requirement{d.Requirement, src, prov}
-		}
-		if d.Approach != "" {
-			t.Approach.Summary = d.Approach
-			t.Approach.Source = src
-			t.Approach.Provenance = prov
-		}
-		if len(d.ApproachBullets) > 0 {
-			t.Approach.Highlights = append([]string(nil), d.ApproachBullets...)
-		}
-		if len(d.TourStops) > 0 {
-			t.TourStops = append([]dossier.TourStop(nil), d.TourStops...)
-		}
-	}
-	// Surface standalone guide notes that have no git commits/files yet.
-	for rIdx, d := range rows {
-		if used[rIdx] || len(d.Files) > 0 || len(d.Commits) > 0 {
-			continue
-		}
-		key := d.Key
-		if key == "" {
-			key = d.Theme
-		}
-		req := Requirement{Source: "missing", Provenance: "missing"}
-		if d.Requirement != "" {
-			req = Requirement{Text: d.Requirement, Source: "dossier", Provenance: "recorded"}
-		}
-		app := Approach{Source: "dossier", Provenance: "recorded", Summary: d.Approach, Highlights: append([]string(nil), d.ApproachBullets...)}
-
-		if strings.HasPrefix(d.RecordedBy, "ai-") {
-			req.Source, req.Provenance = d.RecordedBy, "ai-draft"
-			app.Source, app.Provenance = d.RecordedBy, "ai-draft"
-		}
-		themes = append([]ThemeDossier{{
-			ID:         d.ID,
-			Key:        key,
-			RecordKey:  d.Key,
-			Title:      d.Theme,
-			RecordedBy: d.RecordedBy,
-
-			UpdatedAt:   d.UpdatedAt,
-			Requirement: req,
-			Approach:    app,
-
-			TourStops: append([]dossier.TourStop(nil), d.TourStops...),
-		}}, themes...)
-	}
-	return themes
 }
 
 func parseTimeFlex(s string) (time.Time, bool) {
@@ -790,9 +659,12 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 }
 
 var trailer = regexp.MustCompile(`(?i)^[\w-]+-by:\s*`)
-var planHeader = regexp.MustCompile(`(?i)^(?:#{1,6}\s*)?(?:test plan|testing|verification|验收)\s*[:：]\s*(.*)$`)
 
-func deriveEvidence(t *ThemeDossier, files []gitdiff.File) {
+// planHeader matches historical commit sections such as "Test plan:" and "Verification:".
+// Those lines are test notes, so they stay out of the design narrative.
+var planHeader = regexp.MustCompile(`(?i)^(?:#{1,6}\s*)?(?:test plan|testing|verification|测试计划|测试|验证)\s*[:：]\s*(.*)$`)
+
+func readCommitApproach(t *ThemeDossier) {
 	var reasoning []string
 	for _, c := range t.Commits {
 		inPlan := false
@@ -839,19 +711,9 @@ func deriveEvidence(t *ThemeDossier, files []gitdiff.File) {
 		}
 		flush()
 	}
-	details := slices.Clone(t.Approach.Highlights)
-	for _, f := range files {
-		label := f.Path
-		if len(f.Symbols) > 0 {
-			label += " · " + f.Symbols[0].Name
-		}
-		details = append(details, fmt.Sprintf("%s (+%d/-%d)", label, f.Added, f.Deleted))
-	}
 	if len(reasoning) > 0 {
 		t.Approach.Source, t.Approach.Provenance = "commit", "git"
 		t.Approach.Summary = reasoning[0]
 		t.Approach.Highlights = reasoning[1:min(7, len(reasoning))]
-	} else {
-		t.Approach.Highlights = details[:min(6, len(details))]
 	}
 }

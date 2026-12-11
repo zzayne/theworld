@@ -128,14 +128,15 @@ test("end-to-end download, SHA-256 verify, cache hit, JSON stdout purity, and ta
     assert.equal(downloads(), 1);
 
     // Second run: cache hit (zero extra downloads) + valid JSON output on stdout
-    const r2 = await launch(["tour", "--no-sessions", "--format", "json"], {
+    const r2 = await launch(["collect", "--no-sessions"], {
       cwd: repo,
       env,
     });
     assert.equal(r2.status, 0, r2.stderr);
     assert.equal(downloads(), 1, "should reuse cached binary");
     const parsed = JSON.parse(r2.stdout);
-    assert.ok(Array.isArray(parsed.Themes), "stdout must contain the theme list");
+    assert.ok(Array.isArray(parsed.files), "stdout must contain the file list");
+    assert.ok(parsed.files.length >= 1, "untracked file should be collected");
 
     // Tampered checksum on fresh cache MUST fail before execution
     fs.writeFileSync(checksumFile, tamperedSum);

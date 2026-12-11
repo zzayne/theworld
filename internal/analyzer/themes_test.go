@@ -6,51 +6,41 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zzayne/theworld/internal/dossier"
-	"github.com/zzayne/theworld/internal/extmcp"
 	"github.com/zzayne/theworld/internal/gitdiff"
 	"github.com/zzayne/theworld/internal/sessions"
-	"github.com/zzayne/theworld/internal/tickets"
 )
 
 func TestSessionTicketsInThemeAndMarkdown(t *testing.T) {
-	cached := tickets.Context{ID: "task/34", Title: "Preview controls", Status: "Open", Priority: "High", Summary: "Show playback controls on hover."}
 	r := Analyze(gitdiff.Snapshot{
-		Files:    []gitdiff.File{{Path: "preview.go"}},
-		Commits:  []gitdiff.Commit{{Hash: "abc123456789", Subject: "feat(preview): add controls", Files: []string{"preview.go"}}},
-		Dossiers: []dossier.Dossier{{Key: "preview", Theme: "Preview", Requirement: "Show controls"}},
+		Files:   []gitdiff.File{{Path: "preview.go"}},
+		Commits: []gitdiff.Commit{{Hash: "abc123456789", Subject: "feat(preview): add controls", Files: []string{"preview.go"}}},
 		Sessions: []sessions.Episode{{Agent: "codex", TurnID: "turn-1", Commits: []string{"abc12345"},
-			Prompt: "Implement ENG-12 (see ENG-12)", Branch: "feature/task/34", Summary: "Verified QA-56"}},
-		Connectors: []extmcp.Connector{{Enabled: true, TicketPattern: `\btask/\d+\b`}},
-		Tickets:    map[string]tickets.Context{"TASK/34": cached, "ENG-99": {ID: "ENG-99", Title: "Unrelated ticket"}},
+			Prompt: "Implement ENG-12 (see ENG-12)", Branch: "feature/ENG-34", Summary: "Verified QA-56"}},
 	})
 	if len(r.Themes) != 1 {
 		t.Fatalf("themes: %+v", r.Themes)
 	}
 	theme := r.Themes[0]
-	if theme.Requirement.Text != "Show controls" {
-		t.Fatalf("expected the saved requirement, got %q", theme.Requirement.Text)
+	if theme.Requirement.Text != "Implement ENG-12 (see ENG-12)" {
+		t.Fatalf("expected the session prompt, got %q", theme.Requirement.Text)
 	}
 	ids := slices.Clone(theme.TicketIDs)
 	slices.Sort(ids)
-	if !slices.Equal(ids, []string{"ENG-12", "QA-56", "task/34"}) || !slices.Equal(theme.Tickets, []tickets.Context{cached}) {
+	if !slices.Equal(ids, []string{"ENG-12", "ENG-34", "QA-56"}) || len(theme.Tickets) != 0 {
 		t.Fatalf("ticket IDs %v, contexts %+v", ids, theme.Tickets)
 	}
 	md := r.Markdown()
-	for _, want := range []string{"### Ticket context", "**task/34** · Preview controls (Open · High)", cached.Summary} {
+	for _, want := range []string{"### 01 · Why this changed", "### 02 · AI's core thinking", "### 03 · Outputs & reliability", "#### Ticket context", "**ENG-12**", "**ENG-34**", "**QA-56**"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("Markdown missing %q", want)
 		}
-	}
-	if strings.Contains(md, "Unrelated ticket") {
-		t.Error("Markdown includes an unrelated cache entry")
 	}
 }
 
 func TestThemeEvidence(t *testing.T) {
 	s := gitdiff.Snapshot{Commits: []gitdiff.Commit{
 		{Hash: "m", Subject: "Merge pull request #2028 from team/preview", Parents: []string{"base", "a"}},
-		{Hash: "a", Subject: "ENG-1042 Show preview", Body: "Motivation: Review thumbnails", Files: []string{"migrations/a.down.sql"}},
+		{Hash: "a", Subject: "ENG-1042 Show preview", Body: "Motivation: Show larger thumbnails", Files: []string{"migrations/a.down.sql"}},
 		{Hash: "b", Subject: "feat(icloud): load images", Files: []string{"a.go", "a_test.go"}},
 		{Hash: "c", Subject: "fix(icloud): handle missing images", Files: []string{"b.go"}},
 	}, Files: []gitdiff.File{{Path: "migrations/a.down.sql", Diff: "+DROP TABLE preview;"}, {Path: "a.go", Symbols: []gitdiff.Symbol{{Name: "Load"}}}, {Path: "b.go", Symbols: []gitdiff.Symbol{{Name: "Load"}}}, {Path: "a_test.go", Symbols: []gitdiff.Symbol{{Name: "TestLoad", Change: "modified"}}}}}
@@ -59,7 +49,7 @@ func TestThemeEvidence(t *testing.T) {
 		t.Fatal(r.Themes)
 	}
 	a, b := r.Themes[0], r.Themes[1]
-	if a.Key != "ENG-1042" || len(a.Commits) != 2 || a.Requirement.Text != "Review thumbnails" || len(a.SchemaChanges) != 1 {
+	if a.Key != "ENG-1042" || len(a.Commits) != 2 || a.Requirement.Text != "Show larger thumbnails" || len(a.SchemaChanges) != 1 {
 		t.Fatal(a)
 	}
 	if b.Key != "icloud" || len(b.Commits) != 2 || !slices.Equal(b.Layers[0].Symbols, []string{"Load"}) {
@@ -70,6 +60,13 @@ func TestThemeEvidence(t *testing.T) {
 	}
 	if a.Title != "Show preview" {
 		t.Fatalf("expected clean title without duplicate ticket prefix, got %q", a.Title)
+	}
+	if !slices.Contains(b.TestFiles, "a_test.go") {
+		t.Fatalf("test files: %+v", b.TestFiles)
+	}
+	md := r.Markdown()
+	if !strings.Contains(md, "`a_test.go`") || !strings.Contains(md, "### 03 · Outputs & reliability") {
+		t.Fatalf("markdown missing test file evidence:\n%s", md)
 	}
 }
 
@@ -91,7 +88,7 @@ func TestSharedPathSurfacesAndSymbolCap(t *testing.T) {
 	}
 }
 
-func TestSessionEnrichmentAndDossierPrecedence(t *testing.T) {
+func TestSessionEnrichment(t *testing.T) {
 	snap := gitdiff.Snapshot{
 		Commits: []gitdiff.Commit{
 			{Hash: "729d4769abcdef", Subject: "[ENG-1042] fix loop remove", Date: "2026-12-08T10:05:00Z", Files: []string{"edit.go"}},
@@ -100,9 +97,6 @@ func TestSessionEnrichmentAndDossierPrecedence(t *testing.T) {
 		Files: []gitdiff.File{
 			{Path: "edit.go", Added: 10},
 			{Path: "media.go", Added: 8},
-		},
-		Dossiers: []dossier.Dossier{
-			{Key: "ENG-1041", Theme: "Media URL fill", Requirement: "Human written requirement", RecordedBy: "human"},
 		},
 		Sessions: []sessions.Episode{
 			{
@@ -120,7 +114,7 @@ func TestSessionEnrichmentAndDossierPrecedence(t *testing.T) {
 				Agent:     "claude",
 				SessionID: "sess-2",
 				EndedAt:   "2026-12-08T10:16:00Z",
-				Prompt:    "Claude prompt should NOT overwrite human requirement",
+				Prompt:    "Fill the media URL for ENG-1041",
 				Summary:   "Hydrated URL and preview from asset store.",
 				Files:     []string{"media.go"},
 				Checks:    []sessions.Check{{Command: "go test ./mcp/...", Status: "passed"}},
@@ -138,12 +132,11 @@ func TestSessionEnrichmentAndDossierPrecedence(t *testing.T) {
 	if t1.Approach.Source != "session:codex" || len(t1.RunLogs) != 1 || len(t1.Turns) != 1 {
 		t.Fatalf("expected codex approach & checks, got %+v %+v %+v", t1.Approach, t1.RunLogs, t1.Turns)
 	}
-	// Explicit human dossier requirement must win over session prompt, while session still fills missing approach & checks!
-	if t2.Requirement.Source != "dossier" || t2.Requirement.Text != "Human written requirement" {
-		t.Fatalf("human dossier must not be overwritten by session: %+v", t2.Requirement)
+	if t2.Requirement.Source != "session:claude" || !strings.Contains(t2.Requirement.Text, "ENG-1041") {
+		t.Fatalf("expected claude session requirement, got %+v", t2.Requirement)
 	}
 	if t2.Approach.Source != "session:claude" || len(t2.RunLogs) != 1 {
-		t.Fatalf("expected claude session to supplement missing approach & verification: %+v %+v", t2.Approach, t2.RunLogs)
+		t.Fatalf("expected claude session approach and run log: %+v %+v", t2.Approach, t2.RunLogs)
 	}
 }
 

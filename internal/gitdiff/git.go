@@ -18,10 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zzayne/theworld/internal/dossier"
-	"github.com/zzayne/theworld/internal/extmcp"
 	"github.com/zzayne/theworld/internal/sessions"
-	"github.com/zzayne/theworld/internal/tickets"
 )
 
 type Options struct {
@@ -34,7 +31,10 @@ type Options struct {
 	Commits    int
 	NoSessions bool `json:"no_sessions,omitempty"`
 }
-type Symbol struct{ Name, Change string }
+type Symbol struct {
+	Name   string `json:"name"`
+	Change string `json:"change"`
+}
 type File struct {
 	Path, Status, Diff string
 	Layer              string
@@ -49,10 +49,7 @@ type Commit struct {
 }
 type Snapshot struct {
 	SharedChanges map[string]map[string]File `json:"-"`
-	Dossiers      []dossier.Dossier          `json:"-"`
 	Sessions      []sessions.Episode         `json:"-"`
-	Tickets       map[string]tickets.Context `json:"-"`
-	Connectors    []extmcp.Connector         `json:"-"`
 	Commits       []Commit
 	Options       Options `json:"-"`
 	Root, Range   string
@@ -78,11 +75,6 @@ func Read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 	return s, err
 }
 
-// ReadWorkbench includes the full scope membership for interactive browsing.
-func ReadWorkbench(ctx context.Context, dir string, o Options) (Snapshot, error) {
-	return Read(ctx, dir, o)
-}
-
 func isTempRepo(root string) bool {
 	if os.Getenv("THEWORLD_SCAN_TEMP_SESSIONS") == "1" {
 		return false
@@ -106,15 +98,9 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 	}
 	s.Root = strings.TrimSuffix(root, "\n")
 	s.Options = o
-	s.Dossiers, e = dossier.Load(ctx, s.Root)
-	if e != nil {
-		return s, e
-	}
 	if !o.NoSessions && !isTempRepo(s.Root) {
 		s.Sessions, _ = sessions.Collect(ctx, s.Root, sessions.Options{})
 	}
-	s.Tickets, _ = tickets.LoadCache(ctx, s.Root)
-	s.Connectors, _ = extmcp.Load(ctx, s.Root)
 	run := func(a ...string) (string, error) { return git(ctx, s.Root, a...) }
 	ref := func(v string) (string, error) {
 		x, e := run("rev-parse", "--verify", "--end-of-options", v+"^{commit}")

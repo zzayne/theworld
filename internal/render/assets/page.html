@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The World</title>
+<style>
+__THEWORLD_STYLE__
+</style>
+</head>
+<body>
+<header class="masthead">
+  <span class="brand">The World</span>
+  <span class="sep" aria-hidden="true"></span>
+  <div class="repo" id="repo"></div>
+  <div class="tools">
+    <button type="button" id="copy" data-label="copy"></button>
+    <button type="button" id="lang" data-label="lang"></button>
+  </div>
+</header>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="side-head">
+      <div class="side-title">
+        <span id="side-label"></span>
+        <span class="count" id="side-count" hidden></span>
+      </div>
+      <div class="search" id="search" hidden>
+        <label class="sr" for="q" data-label="search"></label>
+        <input id="q" type="search" autocomplete="off">
+      </div>
+    </div>
+    <nav id="themes"></nav>
+  </aside>
+  <main class="main" id="main"></main>
+</div>
+<dialog class="drawer" id="drawer" aria-labelledby="drawer-title" tabindex="-1">
+  <div class="drawer-bar">
+    <div class="drawer-progress" id="drawer-progress"></div>
+    <div class="drawer-actions">
+      <button type="button" id="prev" data-label="prev"></button>
+      <button type="button" id="next" data-label="next"></button>
+      <button type="button" id="close" data-label="close"></button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <h2 id="drawer-title"></h2>
+    <p class="prose" id="drawer-summary"></p>
+    <div id="drawer-symbols"></div>
+    <div class="diff-wrap" id="diff-wrap">
+      <div class="diff-head" id="diff-head"></div>
+      <pre class="diff" id="drawer-diff"></pre>
+    </div>
+  </div>
+</dialog>
+<script id="theworld-data" type="application/json">__THEWORLD_DATA__</script>
+<script>
+__THEWORLD_VIEWER__
+</script>
+</body>
+</html>
