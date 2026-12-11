@@ -44,7 +44,7 @@ func run(args []string) (int, error) {
 	case "sessions":
 		return inspectSessions(ctx, args[1:])
 	case "version":
-		fmt.Println("theworld 0.1.0")
+		fmt.Println("theworld 0.2.0")
 		return 0, nil
 	case "skill":
 		return skillCommand(args[1:])

@@ -1,6 +1,6 @@
 {
   "name": "@zzayne/theworld",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Skill + CLI that collects a Git change and renders one offline HTML walkthrough.",
   "license": "MIT",
   "repository": {
