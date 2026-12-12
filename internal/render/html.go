@@ -2,9 +2,11 @@ package render
 
 import (
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 
+	"github.com/zzayne/theworld/docs/assets"
 	"github.com/zzayne/theworld/internal/analyzer"
 )
 
@@ -30,6 +32,7 @@ func HTML(doc Document) (string, error) {
 		return "", err
 	}
 	return strings.NewReplacer(
+		"__THEWORLD_ICON__", "data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(assets.IconSVG),
 		"__THEWORLD_STYLE__", string(style),
 		"__THEWORLD_DATA__", data,
 		"__THEWORLD_VIEWER__", string(script),

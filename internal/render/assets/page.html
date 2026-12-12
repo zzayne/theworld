@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The World</title>
+<link rel="icon" id="favicon" type="image/svg+xml" href="__THEWORLD_ICON__">
 <style>
 __THEWORLD_STYLE__
 </style>
@@ -11,12 +12,10 @@ __THEWORLD_STYLE__
 <body>
 <header class="masthead">
   <div class="brand-bar">
-    <span class="brand">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7">
-        <circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20M4 6.5q8 4 16 0M4 17.5q8-4 16 0"/>
-      </svg>
-      The World
-    </span>
+    <button type="button" class="brand" id="brand">
+      <img id="brand-icon" width="36" height="36" alt="">
+      <span>The World<small id="stand-name" lang="ja" aria-live="polite">ザ・ワールド</small></span>
+    </button>
     <button type="button" id="toggle-sidebar" aria-controls="sidebar">
       <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg>
     </button>

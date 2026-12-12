@@ -1,6 +1,11 @@
-# The World
+<div align="center">
+  <img src="docs/assets/icon.svg" width="84" height="84" alt="" />
+  <h1>The World</h1>
+  <p><strong>ザ・ワールド！</strong> Stop time!</p>
 
 [简体中文](README.zh-CN.md) · [Install](#install) · [Collect](#collect) · [Render](#render)
+
+</div>
 
 **The World** turns a Git change into a single offline HTML walkthrough. It helps teams pay down **cognitive debt** after an AI coding session. Anyone can see why the change was needed, follow the implementation, and check what was tested.
 

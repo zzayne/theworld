@@ -1,6 +1,11 @@
-# The World
+<div align="center">
+  <img src="docs/assets/icon.svg" width="84" height="84" alt="" />
+  <h1>The World</h1>
+  <p><strong>ザ・ワールド！</strong> 时间，停止吧！</p>
 
 [English](README.md) · [安装](#安装) · [采集](#采集collect) · [渲染](#渲染render)
+
+</div>
 
 **The World** 把一次 Git 变更做成一份离线 HTML 导览，减少 AI 编程留下的**认知债**。没参与会话的同事打开一个文件，就能看懂为什么要改、代码怎么改、哪些结果已经验证过。
 

@@ -20,12 +20,28 @@ const document = {
 };
 document.getElementById("theworld-data").textContent =
   html.split('id="theworld-data" type="application/json">')[1].split("</script>")[0];
+const icon = html.match(/<link rel="icon"[^>]+href="(data:image\/svg\+xml;base64,[^"]+)"/)[1];
+assert.equal(html.split(icon).length, 2, "embed the icon only once");
+document.getElementById("favicon").href = icon;
+document.getElementById("stand-name").textContent = html.match(/<small id="stand-name"[^>]*>([^<]+)</)[1];
 const source = html.split("<script>")[1].split("</script>")[0];
 let copied;
 const navigator = { clipboard: { writeText(text) { copied = text; } } };
 const viewport = { matches: false, addEventListener() {} };
 const window = { addEventListener() {}, matchMedia() { return viewport; }, scrollTo() {} };
-require("node:vm").runInNewContext(source, { document, window, URL, navigator, setTimeout() {} });
+const timers = [];
+function setTimeout(fn, delay) { timers.push({ fn, delay }); }
+require("node:vm").runInNewContext(source, { document, window, URL, navigator, setTimeout });
+
+assert.equal(nodes["brand-icon"].src, icon);
+assert.equal(nodes["stand-name"].textContent, "ザ・ワールド");
+nodes.brand.onclick();
+nodes.brand.onclick();
+assert.equal(nodes["stand-name"].textContent, "時よ止まれ！");
+assert.equal(timers.length, 1);
+assert.equal(timers[0].delay, 9000);
+timers[0].fn();
+assert.equal(nodes["stand-name"].textContent, "ザ・ワールド");
 
 function click(container, cls, index) {
   const buttons = nodes[container].innerHTML.matchAll(new RegExp(`<button [^>]*class="${cls}"[^>]*>`, "g"));

@@ -92,8 +92,27 @@ code, pre, .stats, .diff-head, .ord { font-family: var(--mono); }
   background: var(--wash);
   border-right: 1px solid var(--line);
 }
-.brand { font-weight: 650; font-size: 17px; letter-spacing: -.04em; white-space: nowrap; }
-.brand svg { color: var(--accent); }
+.brand {
+  font-size: 17px;
+  font-weight: 850;
+  font-style: italic;
+  line-height: 1.1;
+  letter-spacing: -.035em;
+  word-spacing: .08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.brand small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: .18em;
+  color: #895911;
+}
+.brand small::after { content: "✦"; margin-left: 4px; }
+.brand:hover, .brand:focus-visible { color: #80540f; }
 #toggle-sidebar { padding: 7px; display: flex; color: var(--muted); }
 #toggle-sidebar:hover { background: var(--active); }
 .repo {
@@ -377,7 +396,8 @@ pre.diff .target.del { background: #ffd9d5; }
   h1 { font-size: 21px; }
   .masthead { flex-wrap: wrap; padding: 5px 10px 5px 0; }
   .brand-bar { height: 36px; gap: 4px; }
-  .brand { font-size: 16px; gap: 5px; }
+  .brand { font-size: 15px; gap: 5px; }
+  .brand img { width: 32px; height: 32px; }
   .tools { gap: 1px; }
   .tools button { padding-inline: 7px; }
   .repo { flex: 1 1 100%; order: 3; margin: 0 0 0 14px; font-size: 12px; }
@@ -393,4 +413,8 @@ pre.diff .target.del { background: #ffd9d5; }
   .drawer-actions button { font-size: 12px; padding-inline: 7px; }
   .stop, .theme-file, .index-row { padding-inline: 0; }
   .index-row code, .theme-file code { flex-basis: 135px; }
+}
+@media (max-width: 360px) {
+  .brand-bar { padding-inline: 8px 4px; }
+  #copy .icon { display: none; }
 }

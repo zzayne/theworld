@@ -32,6 +32,7 @@
   };
   const copy = {
     en: {
+      stopTime: "Stop time!",
       copy: "Copy tour",
       copied: "Copied",
       copyFailed: "Copy failed",
@@ -97,6 +98,7 @@
       removed: "Removed",
     },
     zh: {
+      stopTime: "时间，停止吧！",
       copy: "复制导览",
       copied: "已复制",
       copyFailed: "复制失败",
@@ -682,6 +684,7 @@
 
   function applyChrome() {
     setSidebar(!document.getElementById("sidebar").hidden);
+    document.getElementById("brand").title = tr("stopTime");
     document.documentElement.lang = lang === "zh" ? "zh" : "en";
     document.title = data.title || `${data.repo || current()?.title || tr("shared")} · The World`;
     document.querySelectorAll("[data-label]").forEach((el) => {
@@ -956,6 +959,14 @@
   }
 
   function boot() {
+    document.getElementById("brand-icon").src = document.getElementById("favicon").href;
+    const stand = document.getElementById("stand-name");
+    const name = stand.textContent;
+    document.getElementById("brand").onclick = () => {
+      if (stand.textContent !== name) return;
+      stand.textContent = "時よ止まれ！";
+      setTimeout(() => { stand.textContent = name; }, 9000);
+    };
     const sidebar = document.getElementById("sidebar");
     const toggle = document.getElementById("toggle-sidebar");
     sidebar.hidden = narrow.matches;
