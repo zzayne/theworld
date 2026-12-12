@@ -164,8 +164,10 @@ func TestWorkingTreeMatchesEditsFromSpecificTurns(t *testing.T) {
 
 func TestBestSixTurnsInTimeOrder(t *testing.T) {
 	var eps []sessions.Episode
+	start := time.Now().UTC().Add(-8 * time.Hour)
 	for i, id := range strings.Fields("a b c d e f g h") {
-		eps = append(eps, sessions.Episode{Agent: "claude", SessionID: "s", TurnID: id, Branch: "feature", StartedAt: time.Date(2026, 1, 1, i, 0, 0, 0, time.UTC).Format(time.RFC3339), EndedAt: time.Date(2026, 1, 1, i, 1, 0, 0, time.UTC).Format(time.RFC3339), Files: []string{"sample.go"}, SummaryBullets: []string{id}})
+		when := start.Add(time.Duration(i) * time.Hour)
+		eps = append(eps, sessions.Episode{Agent: "claude", SessionID: "s", TurnID: id, Branch: "feature", StartedAt: when.Format(time.RFC3339), EndedAt: when.Add(time.Minute).Format(time.RFC3339), Files: []string{"sample.go"}, SummaryBullets: []string{id}})
 	}
 	eps[0].Files = append(eps[0].Files, "second.go")
 	theme := Analyze(gitdiff.Snapshot{Files: []gitdiff.File{{Path: "sample.go"}, {Path: "second.go"}}, Sessions: eps}).Themes[0]
@@ -178,5 +180,49 @@ func TestBestSixTurnsInTimeOrder(t *testing.T) {
 	}
 	if !slices.Equal(ids, strings.Fields("a d e f g h")) {
 		t.Fatal(ids)
+	}
+}
+
+func TestWorkingTreeRejectsUnrelatedSessions(t *testing.T) {
+	now := time.Now().UTC()
+	episode := func(prompt, branch, root string, age time.Duration) sessions.Episode {
+		return sessions.Episode{
+			Agent: "claude", SessionID: prompt, Prompt: prompt, Branch: branch, RepoRoot: root,
+			EndedAt: now.Add(-age).Format(time.RFC3339), Files: []string{"main.go"},
+			Checks: []sessions.Check{{Command: "ls", Status: "passed"}, {Command: "go test", Status: "unknown"}},
+		}
+	}
+	r := Analyze(gitdiff.Snapshot{
+		Root: "/project", Branch: "main", Files: []gitdiff.File{{Path: "main.go"}},
+		Sessions: []sessions.Episode{
+			episode("old", "main", "/project", 30*24*time.Hour),
+			episode("earlier task", "main", "/project", 2*time.Hour),
+			episode("other branch", "topic", "/project", time.Minute),
+			episode("other worktree", "", "/other", time.Minute),
+			episode("current", "main", "/project", time.Hour),
+			{SessionID: "undated", Files: []string{"main.go"}, Prompt: "undated"},
+		},
+	})
+	theme := r.Themes[0]
+	if theme.Requirement.Text != "current" || len(theme.Turns) != 1 || len(theme.RunLogs) != 1 || theme.RunLogs[0].Status != "unknown" {
+		t.Fatalf("unexpected evidence: %+v", theme)
+	}
+}
+
+func TestHistoricalSessionNeedsExactLink(t *testing.T) {
+	theme := ThemeDossier{Key: "ENG-12", TicketIDs: []string{"ENG-12"}, Files: []string{"main.go"},
+		Commits: []gitdiff.Commit{{Hash: "112233445566", Date: "2026-12-01T00:00:00Z"}}}
+	ep := sessions.Episode{Branch: "feature/ENG-123", EndedAt: "2026-10-12T00:00:00Z", Files: []string{"main.go"}}
+	if scoreEpisode(theme, ep) > 0 {
+		t.Fatal("partial ticket matched")
+	}
+	ep.Branch = "feature/eng-12-issue"
+	if scoreEpisode(theme, ep) == 0 {
+		t.Fatal("exact ticket was lost")
+	}
+	ep.Branch = ""
+	ep.Commits = []string{"1122334"}
+	if scoreEpisode(theme, ep) == 0 {
+		t.Fatal("explicit commit was lost")
 	}
 }

@@ -91,7 +91,7 @@ func TestOfflineAndGuideHydration(t *testing.T) {
 	if !strings.Contains(page, "Widget API") || !strings.Contains(page, "Callers start here") {
 		t.Fatal("guide text missing from page")
 	}
-	for _, phrase := range []string{"Why this changed", "为什么变更", "AI's core thinking", "AI 的思路与核心思想", "Outputs & reliability", "输出与可靠性"} {
+	for _, phrase := range []string{"Why this changed", "为什么变更", "How it works", "实现思路", "Outputs & reliability", "输出与可靠性"} {
 		if !strings.Contains(page, phrase) {
 			t.Fatalf("page missing bilingual heading %q", phrase)
 		}
@@ -103,7 +103,7 @@ func TestGuidePillarsAndLegacyAliases(t *testing.T) {
 		Root:    "/work/demo",
 		Range:   "HEAD~1..HEAD",
 		Files:   []gitdiff.File{{Path: "api.go", Layer: "api-route", Added: 2, Diff: "+GET /widgets\n+func Serve() {}\n"}},
-		Commits: []gitdiff.Commit{{Hash: "abc123456789", Subject: "ENG-9 add widgets", Files: []string{"api.go"}}},
+		Commits: []gitdiff.Commit{{Hash: "abc123456789", Subject: "ENG-9 add widgets", Date: "2026-12-11T00:00:00Z", Files: []string{"api.go"}}},
 		Sessions: []sessions.Episode{{
 			Agent: "codex", SessionID: "s", TurnID: "1", EndedAt: "2026-12-11T00:00:00Z",
 			Files: []string{"api.go"}, Prompt: "session prompt", Summary: "session idea",
@@ -133,7 +133,7 @@ func TestGuidePillarsAndLegacyAliases(t *testing.T) {
 	if len(theme.Outputs) != 1 || theme.Outputs[0] != "GET /widgets is live" || len(theme.OutputsZH) != 0 {
 		t.Fatalf("outputs: %v %v", theme.Outputs, theme.OutputsZH)
 	}
-	if theme.Reliability.Summary != "Handler test passed locally" || len(theme.Reliability.Checks) != 1 || theme.Reliability.Checks[0].Status != "passed" {
+	if theme.Reliability.Summary != "Handler test passed locally" || len(theme.Reliability.Checks) != 1 || theme.Reliability.Checks[0].Status != "passed" || theme.Reliability.Checks[0].Source != "guide" {
 		t.Fatalf("reliability: %+v", theme.Reliability)
 	}
 
@@ -146,7 +146,7 @@ func TestGuidePillarsAndLegacyAliases(t *testing.T) {
 	if old.Why != "Add widgets" || old.CoreIdea != "Expose GET /widgets" || old.TourStops[0].Summary != "Callers start here" {
 		t.Fatalf("legacy aliases: %+v stop=%+v", old, old.TourStops)
 	}
-	if len(old.Reliability.Checks) != 1 || old.Reliability.Checks[0].Command != "go test ./api" || old.Reliability.Summary == "" {
+	if len(old.Reliability.Checks) != 1 || old.Reliability.Checks[0].Command != "go test ./api" || old.Reliability.Checks[0].Source != "session" || old.Reliability.Summary == "" {
 		t.Fatalf("run logs should fill empty reliability: %+v", old.Reliability)
 	}
 }
@@ -159,7 +159,7 @@ func TestOfflineEvidenceFallback(t *testing.T) {
 			{Path: "widget_test.go", Added: 2, Diff: "+func TestServe(t *testing.T) {}\n"},
 		},
 		Sessions: []sessions.Episode{{
-			Agent: "codex", SessionID: "s", TurnID: "1", EndedAt: "2026-12-11T00:00:00Z",
+			Agent: "codex", SessionID: "s", TurnID: "1", EndedAt: time.Now().UTC().Format(time.RFC3339),
 			Files: []string{"widget.go", "widget_test.go"}, Prompt: "Add widgets", Summary: "Serve the list",
 			Checks: []sessions.Check{{Command: "go test ./...", Status: "passed", DurationMS: 120, Output: "ok"}},
 		}},
@@ -231,6 +231,136 @@ func TestScriptEscape(t *testing.T) {
 	doc := extract(t, html)
 	if doc.Themes[0].Title != "Breakout </script>" || !strings.Contains(doc.Themes[0].Files[0].Diff, "</script>") {
 		t.Fatalf("round trip lost the payload: %+v", doc.Themes)
+	}
+}
+
+func TestSharedPathGuide(t *testing.T) {
+	a := gitdiff.Commit{Hash: "aaaaaaa1", Files: []string{"core.go"}}
+	b := gitdiff.Commit{Hash: "bbbbbbb2", Files: []string{"core.go"}}
+	theme := func(key string, commit gitdiff.Commit) analyzer.ThemeDossier {
+		return analyzer.ThemeDossier{
+			Key: key, Files: commit.Files, Commits: []gitdiff.Commit{commit},
+			SharedFiles: map[string]gitdiff.File{"core.go": {Path: "core.go", Diff: "+" + key}},
+			RunLogs:     []sessions.Check{{Command: "go test " + key, Status: "passed"}},
+		}
+	}
+	report := analyzer.Report{
+		Snapshot: gitdiff.Snapshot{Commits: []gitdiff.Commit{a, b}, Files: []gitdiff.File{{Path: "core.go", Diff: "+both"}}},
+		Themes:   []analyzer.ThemeDossier{theme("alpha", a), theme("beta", b)},
+	}
+	for _, tt := range []struct {
+		key     string
+		commits []string
+		diff    string
+	}{
+		{"", nil, "+both"},
+		{"beta", nil, "+beta"},
+		{"", []string{"bbbbbbb"}, "+beta"},
+		{"alpha", []string{a.Hash, b.Hash}, "+both"},
+	} {
+		guide := &GuideInput{Themes: []GuideTheme{{
+			Title: "Methods", Key: tt.key, Commits: tt.commits,
+			TourStops: []analyzer.TourStop{{File: "core.go"}, {File: "core.go"}},
+		}}}
+		doc := BuildDocument(report, guide, Meta{})
+		if (len(doc.Warnings) > 0) != (tt.key == "" && tt.commits == nil) {
+			t.Fatalf("guide %+v warnings %v", tt, doc.Warnings)
+		}
+		view := doc.Themes[0]
+		if len(view.Files) != 1 || view.Files[0].Diff != tt.diff {
+			t.Fatalf("guide %+v got files %+v", tt, view.Files)
+		}
+		if tt.diff == "+both" && (len(view.Commits) != 2 || len(view.RunLogs) != 0) {
+			t.Fatalf("ambiguous guide borrowed a single theme's evidence: %+v", view)
+		}
+	}
+}
+
+func TestMissingTourFileWarning(t *testing.T) {
+	guide := &GuideInput{Themes: []GuideTheme{{
+		Title: "Example", TourStops: []analyzer.TourStop{{Title: "Old", File: "gone.go"}},
+	}}}
+	doc := BuildDocument(analyzer.Report{}, guide, Meta{})
+	if len(doc.Warnings) != 1 || !strings.Contains(doc.Warnings[0], "gone.go") || !strings.Contains(doc.Warnings[0], "stop 1") {
+		t.Fatal(doc.Warnings)
+	}
+	if len(doc.Themes[0].TourStops) != 1 || len(doc.Themes[0].Files) != 0 {
+		t.Fatal(doc.Themes)
+	}
+}
+
+func TestFlowLinksStayWithinTheme(t *testing.T) {
+	report := analyzer.Analyze(gitdiff.Snapshot{Files: []gitdiff.File{
+		{Path: "a.go", Diff: "@@ -1 +1 @@\n-old\n+new\n"},
+		{Path: "image.png", Binary: true, Diff: "Binary files differ\n"},
+	}})
+	guide := &GuideInput{Themes: []GuideTheme{
+		{
+			Title: "One",
+			TourStops: []analyzer.TourStop{
+				{ID: "x", File: "a.go"}, {ID: " x ", File: "a.go"},
+				{ID: " binary ", File: "image.png"}, {ID: " valid ", File: "a.go"},
+			},
+			CausalFlow: &CausalFlow{
+				Before: []FlowStep{{Label: "Duplicate", StopID: "x"}, {Label: "Not local", StopID: "other"}},
+				After:  []FlowStep{{Label: "No patch", StopID: "binary"}, {Label: "Code", StopID: " valid "}},
+			},
+		},
+		{
+			Title: "Two", TourStops: []analyzer.TourStop{{ID: "x", File: "a.go"}, {ID: "other", File: "a.go"}},
+			CausalFlow: &CausalFlow{After: []FlowStep{{Label: "Local", StopID: "x"}}},
+		},
+	}}
+	doc := BuildDocument(report, guide, Meta{})
+	flow := doc.Themes[0].CausalFlow
+	if len(doc.Warnings) != 3 || flow.Before[0].StopID != "" || flow.Before[1].StopID != "" ||
+		flow.After[0].StopID != "" || flow.After[1].StopID != "valid" || doc.Themes[1].CausalFlow.After[0].StopID != "x" {
+		t.Fatalf("links: %+v, warnings: %v", flow, doc.Warnings)
+	}
+	if guide.Themes[0].CausalFlow.Before[0].StopID != "x" || guide.Themes[0].TourStops[1].ID != " x " {
+		t.Fatal("mutated input guide")
+	}
+	page, err := HTML(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	round := extract(t, page).Themes[0]
+	if round.TourStops[3].ID != "valid" || round.CausalFlow.After[1].StopID != "valid" || round.CausalFlow.Before[0].Label != "Duplicate" {
+		t.Fatalf("lost link or fallback text: %+v", round)
+	}
+}
+
+func TestViewerNavigation(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	page, err := HTML(Document{
+		Language: "en", Unassigned: []string{"other.go"},
+		Files: []FileView{{Path: "core.go", Added: 2, Diff: "+global"}, {Path: "other.go", Diff: "+other"}},
+		Themes: []ThemeView{{
+			Title: "Example", Files: []FileView{{Path: "core.go", Added: 3,
+				Symbols: []SymbolView{{Name: "A"}, {Name: "B"}, {Name: "C"}, {Name: "D"}, {Name: "E"}, {Name: "F"}},
+				Diff:    "@@ -1 +1 @@ func A()\n-old\n+local\n@@ -8,2 +8,2 @@\n func B() {\n-wrong\n+fixed\n@@ -15 +15,4 @@\n-old\n+Better()\n+B()\n+func (a Alpha) Other() {}\n+func (b Beta) Other() {}\n"}},
+			TourStops: []analyzer.TourStop{
+				{ID: "first", Title: "First", File: "core.go", Symbol: "A"},
+				{ID: "second", Title: "Second", File: "core.go", Symbol: "B", Role: "test", Summary: "Inspect B"},
+				{Title: "Old", File: "gone.go"},
+				{Title: "Ambiguous", File: "core.go", Symbol: "Other"},
+				{Title: "Literal", File: "core.go", Symbol: "Better()"},
+			},
+			CausalFlow: &CausalFlow{
+				Before: []FlowStep{{Label: "Plain"}, {Label: "Broken", Kind: "issue", StopID: "second"}},
+				After:  []FlowStep{{Label: "Fix", Kind: "fix", StopID: "first"}, {Label: "Test", StopID: "second"}},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("node", "testdata/navigation.cjs")
+	cmd.Stdin = strings.NewReader(page)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s\n%v", out, err)
 	}
 }
 

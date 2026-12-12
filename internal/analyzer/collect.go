@@ -164,6 +164,10 @@ func Collect(r Report, o CollectOptions) (CollectPayload, error) {
 				file = shared
 			}
 			theme.APIChanges, theme.SchemaChanges = FileSurfaces(file)
+			if len(t.Files) > 1 {
+				theme.Layers = assess(gitdiff.Snapshot{Files: []gitdiff.File{file}}).Matrix
+				splitLayerSymbols(theme.Layers)
+			}
 			theme.Added, theme.Deleted = file.Added, file.Deleted
 			theme.Outputs = SummarizeOutputs([]gitdiff.File{file}, theme.APIChanges, theme.SchemaChanges, "en")
 			theme.TestFiles = nil

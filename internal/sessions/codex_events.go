@@ -15,7 +15,7 @@ import (
 var codexExitLine = regexp.MustCompile(`(?im)^(?:Command exited with code|Process exited with code|Exit code:?)\s+(-?\d+)[ \t]*\r?$`)
 
 func legacyCodexCheck(cmd, output, timestamp string) (Check, bool) {
-	if !isCodexCheck(cmd) {
+	if !isDirectCheck(cmd) {
 		return Check{}, false
 	}
 	var result struct {
@@ -105,7 +105,7 @@ func codexCommandLine(argv []string) string {
 }
 
 func (item codexCompletedItem) check(cmd, root, timestamp string) (Check, bool) {
-	if item.Exit == nil || (item.Status != "completed" && item.Status != "failed") || !isCodexCheck(cmd) {
+	if item.Exit == nil || (item.Status != "completed" && item.Status != "failed") || !isDirectCheck(cmd) {
 		return Check{}, false
 	}
 	dir, ok := item.repoDir(root)
@@ -129,7 +129,7 @@ func (item codexCompletedItem) check(cmd, root, timestamp string) (Check, bool) 
 // Count a shell result only when the exit code belongs to the verification
 // command itself. In particular, a search for "go test" or a pipeline ending
 // in "tail" does not establish that tests passed.
-func isCodexCheck(cmd string) bool {
+func isDirectCheck(cmd string) bool {
 	cmd = strings.TrimSpace(cmd)
 	var quote rune
 	escaped := false

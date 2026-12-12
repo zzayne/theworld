@@ -26,6 +26,8 @@ theworld collect --commits 20
 
 The JSON lists files, symbols, line counts, layers, commits, contract changes, detected `ticket_ids`, matched local session `turns`, `test_files`, `run_logs`, and an offline theme skeleton (`why`, `core_idea`, `outputs`). It omits patch text. To inspect one file, run `theworld collect --file <path>` or read the file / `git diff` yourself. Add `--with-diff` only when you truly need every patch in the payload.
 
+Keep the original scope when adding `--file`, for example `theworld collect --commits 5 --file README.md`. To skip local session discovery, pass `--no-sessions` to both `collect` and `render`. Check that the matched session really describes the task before quoting its prompt or results.
+
 ## 2. Gather real context beyond the diff
 
 Before drafting `guide.json`, actively pull context from every source available in your environment instead of guessing from code lines alone:
@@ -56,6 +58,7 @@ Write like a senior engineer explaining the change to a teammate at their desk �
   - **Paragraph 1 — How the problem happens (engineering mechanism, not a textbook lecture):** Stop at the concrete engineering trigger ("upstream retries after 3s; our handler sent email synchronously and lacked deduplication"). Never lecture on underlying CS, protocol, or color-space theory. **Never** open with rhetorical blog-style Q&A (`"Wait, why did X happen?"` / `"明明只付了一次，怎么会入账两笔？"`). If part of the bug lives in a black-box external system, tuck the visibility limit into a **half-sentence parenthetical** on the causal clause instead of writing a separate disclaimer paragraph.
   - **Paragraph 2 — Why this fix and why here:** Follow one crisp sentence pattern: **insertion point + branching/handling rule + scope covered** (what stays untouched, what is handled, and which flows are fixed together).
 - **`causal_flow` (Before → After diagram, optional):** For bugs, refactors, or non-obvious mechanisms, put the step-by-step chain in `causal_flow.before` (how it breaks) and `causal_flow.after` (how the change cuts off the cause) so `core_idea` stays short and breathable. Each step has a short `label`, optional `detail`, and optional `kind` (`normal` | `issue` | `fix`). Omit `causal_flow` when the change is already straightforward.
+- **Link the diagram to code.** Give a relevant `tour_stops[]` entry a short, stable `id` unique within its theme. Set the step's `stop_id` to that exact ID. Link the cause and the fix to the same stop when they share a diff. For a verification step, reference the test stop with `role: "test"`. Leave steps without a concrete patch unlinked. Use a precise, case-sensitive `symbol` visible in the patch. Check it with `collect --file` in the original range.
 - **`tour_stops[].summary`:** State what that stop achieves in the story and how it carries the core idea, pointing at a real changed symbol or declaration — never dry code labels ("Checks guard and branch").
 
 ### 3. Idiomatic prose — no Caveman telegraphing, no translationese
@@ -119,13 +122,13 @@ Make sure `"language"` matches the language you write the guide text in (`"zh"` 
       "core_idea": "The webhook handler used to send receipt emails synchronously before replying. Whenever mail delivery stalled past 3 seconds, the payment gateway retried (its exact backoff schedule is opaque, but logs confirm retries after 3s), and without deduplication each retry booked another charge.\n\nWe moved the guard to the shared webhook entry point: already-processed payment IDs return 200 immediately, while new ones write the ledger first and enqueue the email asynchronously—covering both one-time checkout and subscription renewals in one place.",
       "causal_flow": {
         "before": [
-          {"label": "Webhook writes ledger & sends email", "detail": "Mail delivery blocks the HTTP response."},
+          {"label": "Webhook writes ledger & sends email", "detail": "Mail delivery blocks the HTTP response.", "stop_id": "entry"},
           {"label": "Response exceeds 3s timeout", "kind": "issue", "detail": "Gateway treats the callback as failed and retries."},
           {"label": "Retry books a second charge", "kind": "issue", "detail": "No payment-ID guard exists at the entry point."}
         ],
         "after": [
-          {"label": "Check payment ID at entry", "kind": "fix", "detail": "Duplicates return 200 immediately without touching the ledger."},
-          {"label": "Commit ledger & enqueue email", "kind": "fix", "detail": "Webhook responds well under 3s across checkout and renewal flows."}
+          {"label": "Check payment ID at entry", "kind": "fix", "detail": "Duplicates return 200 immediately without touching the ledger.", "stop_id": "claim"},
+          {"label": "Commit ledger & enqueue email", "kind": "fix", "detail": "Webhook responds well under 3s across checkout and renewal flows.", "stop_id": "entry"}
         ]
       },
       "approach_bullets": [
@@ -134,6 +137,7 @@ Make sure `"language"` matches the language you write the guide text in (`"zh"` 
       ],
       "tour_stops": [
         {
+          "id": "entry",
           "title": "Webhook entry point",
           "role": "contract",
           "file": "api/webhook.go",
@@ -141,6 +145,7 @@ Make sure `"language"` matches the language you write the guide text in (`"zh"` 
           "summary": "Short-circuits already-processed payment IDs with 200 and hands new payments off to async email delivery after recording the charge."
         },
         {
+          "id": "claim",
           "title": "Idempotency store",
           "role": "core",
           "file": "internal/billing/idempotency.go",
@@ -167,7 +172,9 @@ Make sure `"language"` matches the language you write the guide text in (`"zh"` 
 
 Older guides still load. `input` and `requirement` fill `why` when `why` is empty. `approach` fills `core_idea` when `core_idea` is empty. `tour_stops[].why_look` fills `summary` when `summary` is empty. `plain_idea` and `causal_flow` are optional; a guide that omits them renders the three sections without an empty card or an empty diagram. `causal_flow.before_title` and `causal_flow.after_title` replace the default Before / After headings. `causal_flow` steps use `label`, optional `detail`, and optional `kind` (`normal`, `issue`, or `fix`). A chain whose `before` and `after` are both empty is dropped. `files`, `commits`, `turns`, and `run_logs` are optional; omitted files are taken from `tour_stops` and then from the matching theme. If `reliability.checks` is empty, recorded `run_logs` are shown there. Files that belong to the diff but to no theme stay in the page index.
 
-Leave `outputs` and `reliability` empty when you do not know them. The page then lists observed files, test paths, and recorded commands, and it says so when none of those exist. Do not invent a passing result.
+If themes share a path, use the collected `key` or the relevant `commits` to select a specific theme. Review warnings on stderr about ambiguous matches, missing files, invalid `stop_id` links, and the chosen range. Check each referenced path against the current collection before sharing. The viewer prioritizes deletions for Before and additions for After. If the symbol cannot be located uniquely, the full diff stays available.
+
+Leave `outputs` and `reliability` empty when you do not know them. The page then lists observed files, test paths, and recorded commands, and it says so when none of those exist. Keep `unknown` and `running` checks separate from confirmed results. Do not invent a passing result.
 
 `role` is one of:
 

@@ -27,7 +27,8 @@ import (
 type Check struct {
 	DurationMS int64  `json:"duration_ms,omitempty"`
 	Command    string `json:"command"`
-	Status     string `json:"status"` // "passed" | "failed" | "running"
+	Status     string `json:"status"`           // "passed" | "failed" | "running" | "unknown"
+	Source     string `json:"source,omitempty"` // set by the renderer to "session" or "guide"
 	Output     string `json:"output,omitempty"`
 	Timestamp  string `json:"timestamp,omitempty"`
 }
@@ -102,6 +103,8 @@ func newRepoMatcher(ctx context.Context, repoRoot string, opts Options) repoMatc
 			roots = append(roots, c)
 		}
 	}
+	// A worktree may live under the main checkout (e.g. .claude/worktrees).
+	slices.SortStableFunc(roots, func(a, b string) int { return len(b) - len(a) })
 	remote := opts.RemoteURL
 	if remote == "" {
 		remote = discoverRemoteURL(ctx, canon)
@@ -439,7 +442,8 @@ var (
 	shellWriteRe   = regexp.MustCompile(`(?m)(?:(?:cat|tee|cp)\s+(?:-[a-zA-Z]+\s+)*>\s*['"]?([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)['"]?|Path\(\s*['"]([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)['"]\s*\)|open\(\s*['"]([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)['"]\s*,\s*['"][wa])`)
 	execCmdRe      = regexp.MustCompile(`exec_command\(\{[^}]*cmd:\s*` + "`" + `([\s\S]*?)` + "`")
 	execCmdQuoteRe = regexp.MustCompile(`exec_command\(\{[^}]*cmd:\s*"((?:\\.|[^"\\])*)"`)
-	exitCodeRe     = regexp.MustCompile(`(?im)(?:Command exited with code|Process exited with code|Exit code:?)\s*(-?\d+)`)
+	exitCodeRe     = regexp.MustCompile(`(?i)^(?:Command exited with code|Process exited with code|Exit code:?)[ \t]*(-?\d+)[ \t]*(?:\r?\n|$)`)
+	failureRe      = regexp.MustCompile(`(?im)^[ \t]*(?:FAIL(?:ED)?\b|--- FAIL:|exit status [1-9]\d*\b|AssertionError\b|error:)`)
 	userReqTagRe   = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
 	mdFileLinkRe   = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
 	xmlTagBlockRe  = regexp.MustCompile(`(?s)<(?:system-reminder|ide_opened_file|ide_selection|command-name|command-message|command-args|local-command-stdout|local-command-caveat|environment_context|permissions|INSTRUCTIONS|CONTEXT_SUMMARY|SYSTEM_MESSAGE|task-notification|available-deferred-tools|user-prompt-submit-hook)[^>]*>.*?</(?:system-reminder|ide_opened_file|ide_selection|command-name|command-message|command-args|local-command-stdout|local-command-caveat|environment_context|permissions|INSTRUCTIONS|CONTEXT_SUMMARY|SYSTEM_MESSAGE|task-notification|available-deferred-tools|user-prompt-submit-hook)>`)
@@ -609,6 +613,20 @@ var verificationCommands = []string{
 }
 
 var envPrefixRe = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*=[^\s]+\s+)+`)
+var cdPrefixRe = regexp.MustCompile(`^cd[ \t]+(?:'[^'\n]+'|"[^"\n$]+"|[^[:space:];|&<>$'"]+)[ \t]*&&[ \t]*`)
+
+// VerificationChecks keeps the full command history available to sessions
+// diagnostics, but only standalone checks belong in a walkthrough.
+func VerificationChecks(checks []Check) []Check {
+	var out []Check
+	for _, check := range checks {
+		cmd := cdPrefixRe.ReplaceAllString(strings.TrimSpace(check.Command), "")
+		if isDirectCheck(cmd) {
+			out = append(out, check)
+		}
+	}
+	return out
+}
 
 func summarizeCheckOutput(out string) string {
 	out = strings.TrimSpace(Redact(out))
@@ -641,8 +659,17 @@ func summarizeCheckOutput(out string) string {
 	return truncateRunes(strings.Join(picked, " | "), 240)
 }
 
-func inferCheckStatus(out string, explicitErr bool) string {
-	if explicitErr {
+// A missing Claude is_error field is different from an explicit success.
+// Only accept exit metadata at the start, never from the command's own log.
+func inferCheckStatus(out string, explicitErr *bool) string {
+	out = strings.TrimSpace(out)
+	if explicitErr != nil && *explicitErr {
+		return "failed"
+	}
+	if strings.HasPrefix(out, "Command running in background with ID:") || strings.HasPrefix(out, "Process running with session ID ") {
+		return "running"
+	}
+	if failureRe.MatchString(out) {
 		return "failed"
 	}
 	if m := exitCodeRe.FindStringSubmatch(out); m != nil {
@@ -651,11 +678,10 @@ func inferCheckStatus(out string, explicitErr bool) string {
 		}
 		return "failed"
 	}
-	low := strings.ToLower(out)
-	if strings.Contains(low, "\nfail\t") || strings.Contains(low, "--- fail:") || strings.Contains(low, "assertionerror") || strings.Contains(low, "error:") {
-		return "failed"
+	if explicitErr != nil {
+		return "passed"
 	}
-	return "passed"
+	return "unknown"
 }
 
 func dedupeChecks(checks []Check, maxKeep int) []Check {
@@ -802,7 +828,7 @@ func parseCodexSession(ctx context.Context, path string, m repoMatcher) []Episod
 				}
 				if root, ok := m.matchCwd(meta.Cwd, meta.Git.RepositoryURL); ok {
 					matchedRoot = root
-					ep.RepoRoot = m.repoRoot
+					ep.RepoRoot = root
 				} else {
 					return false
 				}
@@ -1153,7 +1179,7 @@ func parseClaudeSession(ctx context.Context, path string, m repoMatcher) []Episo
 			ep.Cwd = row.Cwd
 			if root, ok := m.matchCwd(row.Cwd, ""); ok {
 				matchedRoot = root
-				ep.RepoRoot = m.repoRoot
+				ep.RepoRoot = root
 			}
 		}
 
@@ -1173,7 +1199,7 @@ func parseClaudeSession(ctx context.Context, path string, m repoMatcher) []Episo
 					Type      string          `json:"type"`
 					Text      string          `json:"text"`
 					ToolUseID string          `json:"tool_use_id"`
-					IsError   bool            `json:"is_error"`
+					IsError   *bool           `json:"is_error"`
 					Content   json.RawMessage `json:"content"`
 				}
 				if json.Unmarshal(content, &blocks) == nil {
@@ -1186,7 +1212,7 @@ func parseClaudeSession(ctx context.Context, path string, m repoMatcher) []Episo
 							if cmd, ok := pendingBash[b.ToolUseID]; ok {
 								delete(pendingBash, b.ToolUseID)
 								didWork = true
-								if gitCommitCmdRe.MatchString(cmd) && !b.IsError {
+								if gitCommitCmdRe.MatchString(cmd) && (b.IsError == nil || !*b.IsError) {
 									for _, h := range extractCommitHashes(outText) {
 										ep.Commits = addUnique(ep.Commits, h)
 									}
@@ -1468,7 +1494,7 @@ func parseAntigravityTranscript(path string, raw []byte, m repoMatcher) []Episod
 				ck.Status = "running"
 				pendingTasks[bm[1]] = backgroundRun{cur, len(cur.Checks)}
 			} else {
-				ck.Status = inferCheckStatus(row.Content, false)
+				ck.Status = inferCheckStatus(row.Content, nil)
 				ck.Output = summarizeCheckOutput(row.Content)
 			}
 			cur.Checks = append(cur.Checks, ck)
@@ -1477,7 +1503,7 @@ func parseAntigravityTranscript(path string, raw []byte, m repoMatcher) []Episod
 				if run, ok := pendingTasks[mm[1]]; ok {
 					delete(pendingTasks, mm[1])
 					check := &run.turn.Checks[run.index]
-					check.Status = inferCheckStatus(mm[2], false)
+					check.Status = inferCheckStatus(mm[2], nil)
 					check.Output = summarizeCheckOutput(mm[2])
 					if run.turn == cur {
 						for _, h := range extractCommitHashes(mm[2]) {

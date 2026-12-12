@@ -142,6 +142,55 @@ func TestCodexLegacyExitEvidence(t *testing.T) {
 	}
 }
 
+func TestMatchNestedWorktree(t *testing.T) {
+	root := t.TempDir()
+	wt := filepath.Join(root, ".claude", "worktrees", "topic")
+	m := newRepoMatcher(t.Context(), root, Options{Worktrees: []string{wt}})
+	if got, ok := m.matchCwd(filepath.Join(wt, "api"), ""); !ok || got != cleanPath(wt) {
+		t.Fatalf("matched %q, want worktree %q", got, wt)
+	}
+}
+
+func TestCheckRequiresOutcome(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		out     string
+		isError *bool
+		want    string
+	}{
+		{"", nil, "unknown"},
+		{"ok", nil, "unknown"},
+		{"Command running in background with ID: abc", &no, "running"},
+		{"Process running with session ID 42\nOutput:\nFAIL", nil, "running"},
+		{"Output:\nProcess exited with code 0", nil, "unknown"},
+		{"FAIL\nexit status 1", nil, "failed"},
+		{"exit status 2", nil, "failed"},
+		{"--- FAIL: TestExample", &no, "failed"},
+		{"Exit code: 1", &no, "failed"},
+		{"Process exited with code 0", &yes, "failed"},
+		{"Command exited with code 0\nCommand output:\nok", nil, "passed"},
+		{"Executed 2 tests, with 0 failures", &no, "passed"},
+	} {
+		if got := inferCheckStatus(tc.out, tc.isError); got != tc.want {
+			t.Errorf("%q got %s, want %s", tc.out, got, tc.want)
+		}
+	}
+}
+
+func TestVerificationChecks(t *testing.T) {
+	got := VerificationChecks([]Check{
+		{Command: "ls", Status: "passed"},
+		{Command: "rg 'go test' README.md", Status: "passed"},
+		{Command: "go test ./... | tail -5", Status: "passed"},
+		{Command: "cd api && go test ./...", Status: "unknown"},
+		{Command: `cd "web app" && npm test`, Status: "failed"},
+		{Command: "make check", Status: "passed"},
+	})
+	if len(got) != 3 || got[0].Status != "unknown" || got[1].Status != "failed" || got[2].Command != "make check" {
+		t.Fatal(got)
+	}
+}
+
 func TestCollectCodexClaudeAntigravityAndRedact(t *testing.T) {
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "repo-a")

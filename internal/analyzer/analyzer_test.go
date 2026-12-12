@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zzayne/theworld/internal/gitdiff"
 	"github.com/zzayne/theworld/internal/sessions"
@@ -70,7 +71,7 @@ func TestCollectPillarsCarryTestFilesAndRunLogs(t *testing.T) {
 			{Path: "a_test.go", Added: 1, Diff: "+func TestA(t *testing.T) {}\n"},
 		},
 		Sessions: []sessions.Episode{{
-			Agent: "codex", SessionID: "s", TurnID: "1", EndedAt: "2026-12-11T00:00:00Z",
+			Agent: "codex", SessionID: "s", TurnID: "1", EndedAt: time.Now().UTC().Format(time.RFC3339),
 			Files: []string{"a.go"}, Prompt: "Add A", Summary: "A is the entry point",
 			Checks: []sessions.Check{{Command: "go test", Status: "passed", DurationMS: 20, Output: "ok"}},
 		}},
@@ -85,6 +86,10 @@ func TestCollectPillarsCarryTestFilesAndRunLogs(t *testing.T) {
 	}
 	if !slices.Contains(theme.TestFiles, "a_test.go") || len(theme.RunLogs) != 1 || theme.RunLogs[0].Command != "go test" || len(theme.Outputs) == 0 {
 		t.Fatalf("evidence: %+v", theme)
+	}
+	one, err := Collect(r, CollectOptions{File: "a.go"})
+	if err != nil || len(one.Themes) != 1 || len(one.Themes[0].Layers) != 1 || one.Themes[0].Layers[0].Files != 1 || len(one.Themes[0].TestFiles) != 0 {
+		t.Fatalf("unrelated files in single-file output: %+v, %v", one, err)
 	}
 }
 

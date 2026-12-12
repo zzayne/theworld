@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,8 @@ type Options struct {
 	Base, Head string
 	Staged     bool
 	Commits    int
-	NoSessions bool `json:"no_sessions,omitempty"`
+	NoSessions bool   `json:"no_sessions,omitempty"`
+	File       string `json:"file,omitempty"`
 }
 type Symbol struct {
 	Name   string `json:"name"`
@@ -53,6 +55,7 @@ type Snapshot struct {
 	Commits       []Commit
 	Options       Options `json:"-"`
 	Root, Range   string
+	Branch        string `json:"-"`
 	Files         []File
 }
 
@@ -98,17 +101,21 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 	}
 	s.Root = strings.TrimSuffix(root, "\n")
 	s.Options = o
+	run := func(a ...string) (string, error) { return git(ctx, s.Root, a...) }
 	if !o.NoSessions && !isTempRepo(s.Root) {
 		s.Sessions, _ = sessions.Collect(ctx, s.Root, sessions.Options{})
+		if len(s.Sessions) > 0 {
+			branch, _ := run("symbolic-ref", "--quiet", "--short", "HEAD")
+			s.Branch = strings.TrimSpace(branch)
+		}
 	}
-	run := func(a ...string) (string, error) { return git(ctx, s.Root, a...) }
 	ref := func(v string) (string, error) {
 		x, e := run("rev-parse", "--verify", "--end-of-options", v+"^{commit}")
 		return strings.TrimSpace(x), e
 	}
 	a := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
 	if o.Commit != "" {
-		if o != (Options{Commit: o.Commit, NoSessions: o.NoSessions}) {
+		if o != (Options{Commit: o.Commit, NoSessions: o.NoSessions, File: o.File}) {
 			return s, fmt.Errorf("incompatible revision options")
 		}
 		hash, err := ref(o.Commit)
@@ -131,11 +138,26 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 				return s, err
 			}
 		}
-		s.Files, err = readFiles(run, append(a, strings.TrimSpace(base), hash))
-		for _, f := range s.Files {
-			s.Commits[0].Files = append(s.Commits[0].Files, f.Path)
+		a = append(a, strings.TrimSpace(base), hash)
+		s.Files, err = readFiles(run, a, o.File)
+		if err != nil {
+			return s, err
 		}
-		return s, err
+		if o.File != "" {
+			// Theme assignment uses the whole commit even for a single patch.
+			names, err := run(append(a, "--name-only", "-z", "--")...)
+			if err != nil {
+				return s, err
+			}
+			if names != "" {
+				s.Commits[0].Files = strings.Split(strings.TrimSuffix(names, "\x00"), "\x00")
+			}
+		} else {
+			for _, f := range s.Files {
+				s.Commits[0].Files = append(s.Commits[0].Files, f.Path)
+			}
+		}
+		return s, nil
 	}
 	if o.Commits < 0 || o.Staged && (o.Base != "" || o.Head != "" || o.Commits != 0) || o.Commits != 0 && (o.Base != "" || o.Head != "") {
 		return s, fmt.Errorf("incompatible revision options")
@@ -205,18 +227,22 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 		}
 		s.Range = o.Base + ".." + o.Head
 	}
-	files, err := readFiles(run, a)
+	files, err := readFiles(run, a, o.File)
 	if err != nil {
 		return s, err
 	}
 	s.Files = files
 	if working {
-		u, e := run("ls-files", "--others", "--exclude-standard", "-z")
+		args := []string{"ls-files", "--others", "--exclude-standard", "-z", "--"}
+		if o.File != "" {
+			args = append(args, o.File)
+		}
+		u, e := run(args...)
 		if e != nil {
 			return s, e
 		}
 		for _, p := range strings.Split(u, "\x00") {
-			if p == "" {
+			if p == "" || o.File != "" && p != o.File {
 				continue
 			}
 			f := File{Path: p, Status: "?"}
@@ -333,14 +359,17 @@ func Root(ctx context.Context, dir string) (string, error) {
 
 type gitRunner func(...string) (string, error)
 
-func readFiles(run gitRunner, a []string) ([]File, error) {
+func readFiles(run gitRunner, a []string, paths ...string) ([]File, error) {
 	files := []File{}
 	diff := func(extra ...string) (string, error) { return run(append(append([]string{}, a...), extra...)...) }
-	names, e := diff("--name-status", "-z", "--")
+	if len(paths) == 1 && paths[0] == "" {
+		paths = nil
+	}
+	names, e := diff(append([]string{"--name-status", "-z", "--"}, paths...)...)
 	if e != nil {
 		return nil, e
 	}
-	stats, e := diff("--numstat", "-z", "--")
+	stats, e := diff(append([]string{"--numstat", "-z", "--"}, paths...)...)
 	if e != nil {
 		return nil, e
 	}
@@ -354,6 +383,9 @@ func readFiles(run gitRunner, a []string) ([]File, error) {
 	n := strings.Split(names, "\x00")
 	for i := 0; i+1 < len(n); i += 2 {
 		p := n[i+1]
+		if len(paths) == 1 && paths[0] != p {
+			continue // Git pathspecs can also match a directory subtree.
+		}
 		v := counts[p]
 		f := File{Path: p, Status: n[i], Binary: v[0] == "-"}
 		f.Added, _ = strconv.Atoi(v[0])
@@ -425,14 +457,19 @@ func timeSnapshot(s Snapshot, run gitRunner, now time.Time) (Snapshot, error) {
 			for _, key := range []string{"user.email", "user.name"} {
 				v, err := run("config", "--get", key)
 				if err == nil && strings.TrimSpace(v) != "" {
-					author = strings.TrimSpace(v)
+					value := regexp.QuoteMeta(strings.TrimSpace(v))
+					if key == "user.email" {
+						author = "<" + value + ">"
+					} else {
+						author = "^" + value + " <"
+					}
 					break
 				}
 			}
 			if author == "" {
 				return s, fmt.Errorf("--author me requires git config user.email or user.name")
 			}
-			args = append(args, "--fixed-strings")
+			args = append(args, "--extended-regexp")
 		}
 		args = append(args, "--author="+author)
 		labels = append(labels, "author "+o.Author)
@@ -453,61 +490,87 @@ func timeSnapshot(s Snapshot, run gitRunner, now time.Time) (Snapshot, error) {
 		}
 	}
 	fields := strings.Split(log, "\x00")
-	hashes := []string{}
+	selected := map[string]Commit{}
 	for len(fields) >= 6 {
-		hashes = append(hashes, fields[0])
-		{
-			c, err := rangeCommit(run, fields)
-			if err != nil {
-				return s, err
-			}
-			s.Commits = append(s.Commits, c)
+		c, err := rangeCommit(run, fields)
+		if err != nil {
+			return s, err
 		}
+		s.Commits = append(s.Commits, c)
+		selected[c.Hash] = c
 		fields = fields[6:]
 	}
-	if len(hashes) == 0 {
+	if len(s.Commits) == 0 {
 		s.Range += " (0 commits)"
 		return s, nil
 	}
-	newest, oldest := hashes[0], hashes[len(hashes)-1]
-	s.Range += fmt.Sprintf(" (%d commits: %s..%s)", len(hashes), oldest[:7], newest[:7])
-	parents, err := run("rev-list", "--parents", "-1", oldest)
+	// The last entry in a topological log may be on a merged branch.
+	// Walk the selected mainline to find its boundary, then prove the
+	// endpoint diff covers exactly the selected set (including side commits).
+	newest := s.Commits[0].Hash
+	base := newest
+	for c, ok := selected[base]; ok; c, ok = selected[base] {
+		if len(c.Parents) == 0 {
+			base = ""
+			break
+		}
+		base = c.Parents[0]
+	}
+	span := newest
+	if base != "" {
+		span = base + ".." + newest
+	} else {
+		tree, err := run("hash-object", "-t", "tree", "--stdin")
+		if err != nil {
+			return s, err
+		}
+		base = strings.TrimSpace(tree)
+	}
+	list, err := run("rev-list", "--max-count="+strconv.Itoa(len(selected)+1), span)
 	if err != nil {
 		return s, err
 	}
-	base := "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-	span := newest
-	if p := strings.Fields(parents); len(p) > 1 {
-		base = p[1]
-		span = base + ".." + newest
-	}
-	contiguous := true
-	if o.Author != "" {
-		list, e := run("rev-list", span)
-		if e != nil {
-			return s, e
-		}
-		members := map[string]bool{}
-		for _, h := range strings.Fields(list) {
-			members[h] = true
-		}
-		contiguous = len(members) == len(hashes)
-		for _, h := range hashes {
-			if !members[h] {
-				contiguous = false
-				break
-			}
+	members := strings.Fields(list)
+	contiguous := len(members) == len(selected)
+	for _, h := range members {
+		if _, ok := selected[h]; !ok {
+			contiguous = false
+			break
 		}
 	}
 	flags := []string{"--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
 	if contiguous {
-		s.Files, err = readFiles(run, append(append([]string{"diff"}, flags...), base, newest))
+		s.Range += fmt.Sprintf(" (%d commits: %s..%s)", len(selected), base[:7], newest[:7])
+		s.Files, err = readFiles(run, append(append([]string{"diff"}, flags...), base, newest), o.File)
 		return s, err
 	}
+	s.Range += fmt.Sprintf(" (%d commits, per-commit changes)", len(selected))
 	byPath := map[string]int{}
-	for i := len(hashes) - 1; i >= 0; i-- {
+	for i := len(s.Commits) - 1; i >= 0; i-- {
+		c := &s.Commits[i]
 		args := append([]string{"diff-tree", "--root", "--no-commit-id", "-r"}, flags...)
-		files, e := readFiles(run, append(args, hashes[i]))
+		paths := []string{o.File}
+		if len(c.Parents) > 1 {
+			// A plain diff-tree skips merges. Keep paths changed against every
+			// parent, without counting an imported branch's files a second time.
+			names, err := run(append(args, "-c", "--name-only", "-z", c.Hash, "--")...)
+			if err != nil {
+				return s, err
+			}
+			c.Files = nil
+			if names == "" {
+				continue
+			}
+			c.Files = strings.Split(strings.TrimSuffix(names, "\x00"), "\x00")
+			if o.File != "" && !slices.Contains(c.Files, o.File) {
+				continue
+			}
+			if o.File == "" {
+				paths = c.Files
+			}
+			args = append(args, c.Parents[0])
+		}
+		files, e := readFiles(run, append(args, c.Hash), paths...)
 		if e != nil {
 			return s, e
 		}
@@ -568,11 +631,8 @@ func commitFiles(ctx context.Context, dir string, commit Commit, paths []string)
 	}
 	args = append(args, commit.Hash)
 	return readFiles(func(a ...string) (string, error) {
-		if a[len(a)-1] == "--" {
-			a = append(a, paths...)
-		}
 		return git(ctx, dir, a...)
-	}, args)
+	}, args, paths...)
 }
 
 // Retain commit-local evidence for paths that could occur in several themes.

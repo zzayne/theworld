@@ -28,6 +28,7 @@ type FlowStep struct {
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
 	Kind   string `json:"kind,omitempty"` // optional: "normal" | "issue" | "fix"
+	StopID string `json:"stop_id,omitempty"`
 }
 
 // CausalFlow contrasts how the problem happened before vs how the change works after.
@@ -144,6 +145,7 @@ type Document struct {
 	Themes      []ThemeView  `json:"themes"`
 	Commits     []CommitView `json:"commits,omitempty"`
 	Unassigned  []string     `json:"unassigned"`
+	Warnings    []string     `json:"-"`
 }
 
 // BuildDocument hydrates guide narrative with real diffs. A nil guide renders the offline report.
@@ -175,7 +177,18 @@ func BuildDocument(report analyzer.Report, guide *GuideInput, meta Meta) Documen
 		}
 	} else {
 		for _, theme := range guide.Themes {
-			doc.Themes = append(doc.Themes, buildTheme(theme, matchTheme(theme, report.Themes), report, net))
+			matched, tied := matchTheme(theme, report.Themes)
+			if tied {
+				doc.Warnings = append(doc.Warnings, fmt.Sprintf("theme %q matches multiple themes, using the range diff. Specify key or commits to narrow it down", theme.Title))
+			}
+			for i, stop := range theme.TourStops {
+				if _, ok := net[stop.File]; !ok {
+					doc.Warnings = append(doc.Warnings, fmt.Sprintf("theme %q stop %d (%q) references a file outside this range: %q", theme.Title, i+1, stop.Title, stop.File))
+				}
+			}
+			view := buildTheme(theme, matched, report, net)
+			doc.Warnings = append(doc.Warnings, validateFlowLinks(view)...)
+			doc.Themes = append(doc.Themes, view)
 		}
 	}
 	used := map[string]bool{}
@@ -246,6 +259,7 @@ func buildTheme(g GuideTheme, matched *analyzer.ThemeDossier, report analyzer.Re
 	}
 	for i := range view.TourStops {
 		stop := &view.TourStops[i]
+		stop.ID = strings.TrimSpace(stop.ID)
 		stop.Summary = stop.Description()
 	}
 	if len(view.Outputs) == 0 {
@@ -275,8 +289,18 @@ func buildTheme(g GuideTheme, matched *analyzer.ThemeDossier, report analyzer.Re
 	if g.Reliability != nil {
 		view.Reliability = *g.Reliability
 	}
-	if len(view.Reliability.Checks) == 0 {
-		view.Reliability.Checks = view.RunLogs
+	checks := view.Reliability.Checks
+	fromLogs := len(checks) == 0
+	if fromLogs {
+		checks = view.RunLogs
+	}
+	view.Reliability.Checks = slices.Clone(checks)
+	for i, check := range checks {
+		source := "guide"
+		if fromLogs && slices.Contains(matchedLogs, check) {
+			source = "session"
+		}
+		view.Reliability.Checks[i].Source = source
 	}
 	if strings.TrimSpace(view.Reliability.Summary) == "" {
 		view.Reliability.Summary, view.ReliabilitySummaryZH = evidenceSummary(view.TestFiles, view.Reliability.Checks)
@@ -350,6 +374,7 @@ func cleanFlowSteps(steps []FlowStep) []FlowStep {
 	for _, step := range steps {
 		step.Label = strings.TrimSpace(step.Label)
 		step.Detail = strings.TrimSpace(step.Detail)
+		step.StopID = strings.TrimSpace(step.StopID)
 		switch strings.ToLower(strings.TrimSpace(step.Kind)) {
 		case "normal", "issue", "fix":
 			step.Kind = strings.ToLower(strings.TrimSpace(step.Kind))
@@ -365,6 +390,50 @@ func cleanFlowSteps(steps []FlowStep) []FlowStep {
 		return nil
 	}
 	return out
+}
+
+// Invalid references keep their explanation but cannot open a misleading diff.
+// Both the flow and its stops have already been copied from the input guide.
+func validateFlowLinks(theme ThemeView) []string {
+	if theme.CausalFlow == nil {
+		return nil
+	}
+	var warnings []string
+	withPatch := map[string]bool{}
+	for _, f := range theme.Files {
+		withPatch[f.Path] = strings.HasPrefix(f.Diff, "@@ ") || strings.Contains(f.Diff, "\n@@ ")
+	}
+	stops := map[string]string{}
+	for _, stop := range theme.TourStops {
+		if stop.ID == "" {
+			continue
+		}
+		if _, exists := stops[stop.ID]; exists {
+			stops[stop.ID] = ""
+			warnings = append(warnings, fmt.Sprintf("theme %q has duplicate tour stop id %q", theme.Title, stop.ID))
+			continue
+		}
+		stops[stop.ID] = stop.File
+	}
+	for _, steps := range [][]FlowStep{theme.CausalFlow.Before, theme.CausalFlow.After} {
+		for i := range steps {
+			step := &steps[i]
+			if step.StopID == "" {
+				continue
+			}
+			path, ok := stops[step.StopID]
+			if !ok {
+				warnings = append(warnings, fmt.Sprintf("theme %q step %q references unknown stop_id %q", theme.Title, step.Label, step.StopID))
+			} else if path != "" {
+				if withPatch[path] {
+					continue
+				}
+				warnings = append(warnings, fmt.Sprintf("theme %q step %q has no theme diff for %q", theme.Title, step.Label, path))
+			}
+			step.StopID = ""
+		}
+	}
+	return warnings
 }
 
 // A command can appear in a guide, a turn and its flattened session log.
@@ -513,8 +582,8 @@ func commitMatch(hash, want string) bool {
 	return hash == want || strings.HasPrefix(hash, want) || strings.HasPrefix(want, hash)
 }
 
-func matchTheme(g GuideTheme, themes []analyzer.ThemeDossier) *analyzer.ThemeDossier {
-	bestI, best := -1, 0
+func matchTheme(g GuideTheme, themes []analyzer.ThemeDossier) (matched *analyzer.ThemeDossier, tied bool) {
+	bestI, best, bestOverlap := -1, 0, 0
 	paths := append([]string{}, g.Files...)
 	if len(paths) == 0 {
 		for _, stop := range g.TourStops {
@@ -523,6 +592,13 @@ func matchTheme(g GuideTheme, themes []analyzer.ThemeDossier) *analyzer.ThemeDos
 	}
 	for i, t := range themes {
 		score := 0
+		if len(g.Commits) > 0 {
+			// A guide spanning multiple dossiers must use the range diff.
+			if !containsCommits(t.Commits, g.Commits) {
+				continue
+			}
+			score++
+		}
 		if g.Key != "" && (strings.EqualFold(g.Key, t.Key) || strings.EqualFold(g.Key, t.Title) || strings.EqualFold(g.Key, t.ID)) {
 			score += 6
 		}
@@ -540,15 +616,27 @@ func matchTheme(g GuideTheme, themes []analyzer.ThemeDossier) *analyzer.ThemeDos
 				overlap++
 			}
 		}
-		score += overlap
-		if score > best {
-			best, bestI = score, i
+		// Prefer an explicit identity to any number of overlapping files.
+		if score > best || score == best && overlap > bestOverlap {
+			best, bestOverlap, bestI = score, overlap, i
+		} else if score == best && overlap == bestOverlap {
+			// Never borrow a tied dossier's partial diff, turns or checks.
+			bestI = -1
 		}
 	}
 	if bestI < 0 {
-		return nil
+		return nil, best > 0 || bestOverlap > 0
 	}
-	return &themes[bestI]
+	return &themes[bestI], false
+}
+
+func containsCommits(commits []gitdiff.Commit, wants []string) bool {
+	for _, want := range wants {
+		if !slices.ContainsFunc(commits, func(c gitdiff.Commit) bool { return commitMatch(c.Hash, want) }) {
+			return false
+		}
+	}
+	return true
 }
 
 func sameSet(a, b []string) bool {

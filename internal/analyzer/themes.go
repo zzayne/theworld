@@ -15,6 +15,7 @@ import (
 
 // TourStop is one reading stop in cognitive order.
 type TourStop struct {
+	ID      string `json:"id,omitempty"` // stable within one theme
 	Title   string `json:"title"`
 	Role    string `json:"role,omitempty"` // contract|schema|core|ui|config|test|docs
 	File    string `json:"file"`
@@ -306,20 +307,28 @@ func buildThemes(r Report) []ThemeDossier {
 				t.TestFiles = append(t.TestFiles, f.Path)
 			}
 		}
-		seenSymbols := map[string]bool{}
-		for i := range t.Layers {
-			l := &t.Layers[i]
-			names := slices.DeleteFunc(l.Symbols, func(s string) bool { seen := seenSymbols[s]; seenSymbols[s] = true; return seen })
-			end := min(8, len(names))
-			l.Symbols, l.MoreSymbols = names[:end], names[end:]
-		}
+		splitLayerSymbols(t.Layers)
 		readCommitApproach(t)
 		t.TourStops = buildTourStops(part.Files, part.APIChanges, part.SchemaChanges)
 		out = append(out, *t)
 	}
-	applySessions(out, r.Sessions)
+	applySessions(out, r.Snapshot)
 	enrichTickets(out)
 	return out
+}
+
+func splitLayerSymbols(layers []Impact) {
+	seen := map[string]bool{}
+	for i := range layers {
+		l := &layers[i]
+		names := slices.DeleteFunc(l.Symbols, func(s string) bool {
+			duplicate := seen[s]
+			seen[s] = true
+			return duplicate
+		})
+		end := min(8, len(names))
+		l.Symbols, l.MoreSymbols = names[:end], names[end:]
+	}
 }
 
 func enrichTickets(themes []ThemeDossier) {
@@ -515,23 +524,16 @@ func scoreEpisode(t ThemeDossier, ep sessions.Episode) int {
 			}
 		}
 	}
-	hay := strings.ToLower(ep.Prompt + "\n" + ep.Summary + "\n" + ep.Branch)
-	branchLow := strings.ToLower(ep.Branch)
+	branchIDs := ticket.FindAllString(strings.ToUpper(ep.Branch), -1)
+	textIDs := ticket.FindAllString(strings.ToUpper(ep.Prompt+"\n"+ep.Summary), -1)
 	ticketMatch := 0
 	for _, id := range t.TicketIDs {
-		if len(id) >= 4 {
-			lowID := strings.ToLower(id)
-			if branchLow != "" && strings.Contains(branchLow, lowID) {
-				ticketMatch += 10
-			} else if strings.Contains(hay, lowID) {
-				ticketMatch += 8
-			}
+		if slices.Contains(branchIDs, id) {
+			ticketMatch = 10
+			break
 		}
-	}
-	if ticketMatch == 0 && len(t.Key) >= 4 && t.Key != "Working tree" && t.Key != "Repository root" {
-		lowKey := strings.ToLower(t.Key)
-		if branchLow != "" && strings.Contains(branchLow, lowKey) {
-			ticketMatch += 10
+		if slices.Contains(textIDs, id) {
+			ticketMatch = 8
 		}
 	}
 	// Causal guard: an episode that started after a theme's newest commit
@@ -545,6 +547,12 @@ func scoreEpisode(t ThemeDossier, ep sessions.Episode) int {
 		}
 	}
 	score := commitMatch + ticketMatch
+	gap, hasGap := minTimeGap(ep, t.Commits)
+	// A shared path on its own ages out. Explicit commit and ticket links
+	// can still identify older work across branches.
+	if score == 0 && (!hasGap || gap > 24*time.Hour) {
+		return 0
+	}
 	fileScore := 0
 	for _, f := range ep.Files {
 		if slices.Contains(t.Files, f) {
@@ -556,12 +564,6 @@ func scoreEpisode(t ThemeDossier, ep sessions.Episode) int {
 	}
 	score += fileScore
 
-	gap, hasGap := minTimeGap(ep, t.Commits)
-	if score == 0 && len(t.Key) >= 4 && t.Key != "Working tree" && t.Key != "Repository root" {
-		if strings.Contains(hay, strings.ToLower(t.Key)) && hasGap && gap <= 24*time.Hour {
-			score += 3
-		}
-	}
 	if score > 0 && hasGap {
 		if gap <= 3*time.Hour {
 			score += 2
@@ -572,8 +574,8 @@ func scoreEpisode(t ThemeDossier, ep sessions.Episode) int {
 	return score
 }
 
-func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
-	if len(episodes) == 0 {
+func applySessions(themes []ThemeDossier, snap gitdiff.Snapshot) {
+	if len(snap.Sessions) == 0 {
 		return
 	}
 	type scored struct {
@@ -583,7 +585,15 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 	for i := range themes {
 		t := &themes[i]
 		var hits []scored
-		for _, ep := range episodes {
+		for _, ep := range snap.Sessions {
+			if len(snap.Commits) == 0 {
+				if snap.Branch != "" && ep.Branch != "" && ep.Branch != snap.Branch {
+					continue
+				}
+				if snap.Root != "" && ep.RepoRoot != "" && ep.RepoRoot != snap.Root {
+					continue
+				}
+			}
 			if sc := scoreEpisode(*t, ep); sc >= 3 {
 				hits = append(hits, scored{score: sc, ep: ep})
 			}
@@ -600,8 +610,27 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 			return first.After(second)
 		})
 		seen := map[[3]string]bool{}
+		// Keep the best matching session per working-tree file, including
+		// earlier turns in that session (e.g. a failure followed by a fix).
+		owners := map[string][2]string{}
 		for _, h := range hits {
 			ep := h.ep
+			if len(snap.Commits) == 0 {
+				session := [2]string{ep.Agent, ep.SessionID}
+				keep := false
+				for _, path := range ep.Files {
+					if !slices.Contains(t.Files, path) {
+						continue
+					}
+					if owner, ok := owners[path]; !ok || owner == session {
+						owners[path] = session
+						keep = true
+					}
+				}
+				if !keep {
+					continue
+				}
+			}
 			key := [3]string{ep.Agent, ep.SessionID, ep.TurnID}
 			if seen[key] {
 				continue
@@ -614,7 +643,7 @@ func applySessions(themes []ThemeDossier, episodes []sessions.Episode) {
 			t.Turns = append(t.Turns, TurnRef{
 				Agent: ep.Agent, SessionID: ep.SessionID, TurnID: ep.TurnID, Timestamp: ts,
 				Branch: ep.Branch, Prompt: ep.Prompt, Summary: ep.Summary, SummaryBullets: ep.SummaryBullets,
-				Files: ep.Files, Commits: ep.Commits, Checks: ep.Checks,
+				Files: ep.Files, Commits: ep.Commits, Checks: sessions.VerificationChecks(ep.Checks),
 			})
 			if len(t.Turns) == 6 {
 				break

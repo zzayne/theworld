@@ -51,6 +51,9 @@ func TestRealSnapshots(t *testing.T) {
 	if len(s.Files) != 3 || !s.Files[1].Binary || s.Files[0].Symbols[0] != (Symbol{"Work", "modified"}) {
 		t.Fatal(s)
 	}
+	if selected := get(Options{File: "odd\tname"}); len(selected.Files) != 1 || selected.Files[0].Path != "odd\tname" {
+		t.Fatal(selected.Files)
+	}
 	s = get(Options{Staged: true})
 	if len(s.Files) != 1 || s.Files[0].Added != 1 || s.Files[0].Deleted != 1 {
 		t.Fatal(s)
@@ -82,6 +85,12 @@ func TestRealSnapshots(t *testing.T) {
 	}
 	if got := get(Options{Commits: 21}).Commits; len(got) != 21 || got[20].Subject != "second" {
 		t.Fatal(got)
+	}
+	run("add", ".")
+	run("commit", "-qm", "add other files")
+	selected := get(Options{Commit: "HEAD", File: "odd\tname"})
+	if len(selected.Commits[0].Files) != 2 || len(selected.Files) != 1 || selected.Files[0].Path != "odd\tname" {
+		t.Fatalf("unexpected scope: %+v", selected)
 	}
 	if _, e := Read(context.Background(), dir, Options{Base: "--output=bad"}); e == nil {
 		t.Fatal("accepted invalid ref")
@@ -175,5 +184,102 @@ func TestBound(t *testing.T) {
 		if e != nil || got != tc.want {
 			t.Fatal(tc, got, e)
 		}
+	}
+}
+
+func TestTimeWindowWithMergedBranch(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", args, err, b)
+		}
+	}
+	date := func(day string) {
+		for _, key := range []string{"GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"} {
+			t.Setenv(key, "2026-11-"+day+"T12:00:00Z")
+		}
+	}
+	commit := func(day, path string) {
+		t.Helper()
+		date(day)
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(path+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", path)
+		git("commit", "-qm", path)
+	}
+	git("init", "-q", "-b", "main")
+	git("config", "user.email", "alex+dev@example.org")
+	git("config", "user.name", "Alex")
+	commit("01", "base")
+	git("branch", "feature")
+	t.Setenv("GIT_AUTHOR_EMAIL", "other-alex+dev@example.org")
+	commit("02", "old-main")
+	git("checkout", "-q", "feature")
+	t.Setenv("GIT_AUTHOR_EMAIL", "alex+dev@example.org")
+	commit("10", "new-side")
+	git("checkout", "-q", "main")
+	date("11")
+	git("merge", "--no-ff", "--no-commit", "-q", "feature")
+	commit("11", "merge-only")
+
+	for _, tc := range []struct {
+		o     Options
+		want  string
+		count int
+	}{
+		{Options{Since: "2026-11-09"}, "merge-only new-side", 2},
+		{Options{Since: "2026-11-09", Author: "me"}, "merge-only new-side", 2},
+		{Options{Since: "2026-11-11T00:00:00Z"}, "merge-only", 1},
+		{Options{Author: "me"}, "base merge-only new-side", 3},
+		{Options{Author: "other-alex"}, "old-main", 1},
+		{Options{Until: "2026-11-10T23:59:59Z"}, "base new-side old-main", 3},
+		{Options{Commits: 4, File: "new-side"}, "new-side", 4},
+		{Options{Commit: "HEAD", File: "new-side"}, "new-side", 1},
+	} {
+		got, err := Read(t.Context(), dir, tc.o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var paths []string
+		for _, f := range got.Files {
+			paths = append(paths, f.Path)
+			if f.Added != 1 || !strings.Contains(f.Diff, "+"+f.Path) {
+				t.Fatalf("%+v: %+v", tc.o, f)
+			}
+		}
+		if strings.Join(paths, " ") != tc.want || len(got.Commits) != tc.count {
+			t.Errorf("%+v: files %v, %d commits", tc.o, paths, len(got.Commits))
+		}
+	}
+}
+
+func TestSelectedFileLimitsPatchReads(t *testing.T) {
+	var patches int
+	run := func(args ...string) (string, error) {
+		if strings.Join(args[len(args)-2:], " ") != "-- only.go" {
+			t.Fatalf("unscoped git read: %v", args)
+		}
+		switch args[1] {
+		case "--name-status":
+			return "M\x00only.go\x00", nil
+		case "--numstat":
+			return "1\t1\tonly.go\x00", nil
+		case "--unified=3":
+			patches++
+			return "@@ -1 +1 @@\n-old\n+new\n", nil
+		default:
+			t.Fatalf("unexpected git command: %v", args)
+			return "", nil
+		}
+	}
+	files, err := readFiles(run, []string{"diff"}, "only.go")
+	if err != nil || patches != 1 || len(files) != 1 || files[0].Deleted != 1 {
+		t.Fatalf("%+v %v", files, err)
 	}
 }

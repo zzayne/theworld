@@ -128,7 +128,7 @@ func TestCommitFlagAndVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRun(t, "collect", "--no-sessions", "--commit", strings.TrimSpace(string(hash)))
-	if !strings.Contains(string(mustRun(t, "version")), "theworld 0.2.0") {
+	if !strings.Contains(string(mustRun(t, "version")), "theworld 0.2.2") {
 		t.Fatal("version")
 	}
 	code, _, err := runOutput(t, "tour")

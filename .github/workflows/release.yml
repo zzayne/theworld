@@ -54,8 +54,13 @@ jobs:
         with:
           node-version: "20"
           registry-url: "https://registry.npmjs.org"
-      - name: Copy README & LICENSE into npm package
-        run: cp README.md LICENSE npm/
+      - name: Prepare npm documentation with images from this release
+        run: |
+          cp LICENSE npm/
+          sed -e "s|](docs/assets/|](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/docs/assets/|g" \
+              -e "s|](skills/|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/skills/|g" \
+              -e "s|](README.zh-CN.md)|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.zh-CN.md)|g" \
+              README.md > npm/README.md
       - name: Publish npm wrapper
         working-directory: npm
         env:

@@ -1,44 +1,66 @@
 # The World
 
-**The World** turns a Git change set into a single-file, fully offline HTML walkthrough designed to pay down AI-era **Cognitive Debt**.
+[简体中文](README.zh-CN.md) · [Install](#install) · [Collect](#collect) · [Render](#render)
 
-It is not a code review tool, and it is not an approval gate. A teammate who was not in the session (or future you a week later) opens one file and immediately understands three things:
+**The World** turns a Git change into a single offline HTML walkthrough. It helps teams pay down **cognitive debt** after an AI coding session. Anyone can see why the change was needed, follow the implementation, and check what was tested.
 
-1. **Why this changed** — the real trigger, user pain point, ticket, or spec behind the work.
-2. **The AI's core thinking** — a one-sentence intuition, how the problem happens and how the fix cuts it off, design trade-offs, and a code tour ordered along that idea.
-3. **What was produced, and whether it is reliable** — concrete deliverables, real checks that actually ran, and honest caveats. Unrun checks never appear as passed.
+## A walkthrough in three screenshots
 
-**Skill + CLI architecture:**
-- **Coding Agent + Skill**: Collects Git facts via the CLI, then actively gathers real context from **the current session, Ticket/Issue MCPs, Memory/Knowledge MCPs, and local docs** (never just paraphrasing raw diffs) to write a compact `guide.json`.
-- **`theworld` CLI**: Pure Go standard library with zero third-party runtime dependencies. It does only two jobs: `collect` Git & local session facts, and `render` `guide.json` plus hydrated unified diffs into one self-contained HTML file. No built-in web server, model, or ticket client, and no dirty files left in your repo.
+**Why did two cards show the same photo?** In the `card-gallery` demo, uploading an ocean photo also changed the preview on the Forest card. The diagram follows the same request before and after the fix.
 
-[简体中文](README.zh-CN.md)
+![The World walkthrough showing how the Forest card went from displaying the latest upload to fetching its own image by ID](docs/assets/workbench-en.png)
+
+<details>
+<summary><strong>Follow the fix in the Git diff</strong></summary>
+
+Select **View code** under **Before** to find the removed `Latest()` call. Open the same stop under **After** to highlight the new `ByID(id)` lookup and 404 branch. **View test** jumps straight to the regression test.
+
+![Diff drawer showing the card ID lookup and the new 404 response for an unknown ID](docs/assets/guided-tour-en.png)
+
+</details>
+
+<details>
+<summary><strong>Check the test results and see what remains untested</strong></summary>
+
+Two cases failed before the fix. All three passed afterward. The tests checked HTTP redirects and the 404 response. Loading the actual images in a browser remains untested.
+
+![Outputs and reliability section listing the changed files, passing go test and go vet commands, and the limits of the HTTP tests](docs/assets/verification-en.png)
+
+</details>
 
 ## How it works in 3 steps
 
-1. Install the `theworld` CLI and its agent skill (supports Claude Code, Codex, Cursor, Antigravity, Grok, and more).
-2. After finishing a change in your repo, ask your coding agent: **"Create a walkthrough of this change with theworld."**
-3. The agent runs `collect` → gathers session / ticket / memory context → writes `guide.json` → runs `render --open`, opening the offline HTML walkthrough in your browser.
+1. [Install the CLI and skill](#install) for your coding agent.
+2. After making a change, ask your agent **“Create a walkthrough of this change with theworld.”**
+3. Open the resulting HTML file in your browser or send it to a teammate. The file includes the explanation, diffs, and recorded checks.
 
-## Narrative & Explanation Standard
+The **skill** helps your agent gather context from the session, tickets, and project docs and write a compact `guide.json`. The **CLI** uses only the Go standard library to collect Git and local session facts and render the walkthrough. It runs without a server, model, or ticket client of its own. Code review and approval stay with your team.
 
-The walkthrough is **Explanation** in Diátaxis (making *why* clear), not a Reference catalog of functions and branches. The built-in skill enforces a direct, restrained engineering writing standard:
+## Link a diagram to the code
 
-- **Stay on the main question.** The top `summary` (1–2 sentences) directly answers the title or bug with root cause + fix—no commit hashes, test-fixture counts, or secondary side effects stealing the lead.
-- **One-sentence intuition (`plain_idea`).** Explain root cause + fix in 10 seconds the way you would to a teammate: keep common engineering terms (`timeout`, `idempotency`, `cache`), drop internal symbol names, and **never** hide the real cause behind an empty fairy-tale analogy.
-- **Tight natural causality (`core_idea`).** 1–2 short paragraphs (60–100 English words / 80–140 Chinese characters): first the concrete engineering trigger, then the fix as **insertion point + handling rule + scope covered**. No textbook theory lectures, no rhetorical Q&A intros, no Caveman telegraph fragments; black-box system limits go in a brief parenthetical.
-- **Native Before → After causal flow (`causal_flow`).** For bugs, refactors, or non-obvious mechanisms, the page draws before/after causal chains using pure HTML and inline SVG arrows—zero CDN, stacking vertically on narrow screens.
-- **Proof of work.** `reliability` records only commands that were actually run or captured in session logs. Secondary observations and caveats belong in **03 · Outputs & reliability**; missing evidence stays missing.
+Give a tour stop a unique `id` within its theme. Set a diagram step's `stop_id` to that ID. This excerpt from a `guide.json` theme links both sides of the fix to the same function.
 
-`plain_idea` and `causal_flow` are optional. Older `guide.json` files continue to render cleanly.
+```json
+{
+  "causal_flow": {
+    "before": [{"label": "Fetch latest upload", "kind": "issue", "stop_id": "lookup"}],
+    "after": [{"label": "Look up the card by ID", "kind": "fix", "stop_id": "lookup"}]
+  },
+  "tour_stops": [
+    {"id": "lookup", "title": "Find the card preview", "file": "api/preview.go", "symbol": "Preview"}
+  ]
+}
+```
 
-## Offline Viewer Highlights
+You can reorder stops without breaking links. The viewer uses `symbol` to locate the change. If it finds no unique match, it shows the full diff with a note. Missing or duplicate references and files without a readable patch produce a CLI warning and leave the step as plain text. Both fields are optional. Older guides still work.
 
-- **Single file, zero external assets**: Narrative, hydrated unified diffs, CSS, and JS are embedded in one HTML file—no backend, no CDN, shareable offline.
-- **Adaptive sidebar navigation**: Single-theme walkthroughs display an **On this page** outline (jumping straight to the three pillars, code tour stops, and bottom reference blocks); multi-theme walkthroughs display a searchable theme list.
-- **Worktree-aware header**: Resolves the real repository name even inside a `git worktree`, deduplicates branch/range metadata, formats timestamps in local time, and offers one-click copy and `ZH` / `EN` UI switching.
-- **Distraction-free hierarchy**: The three core sections stay front and center; session turns tuck into a collapsed block at the end of section 02, while Git commits and the full file index (including unassigned files) tuck into collapsed blocks at the bottom.
-- **Slide-out Unified Diff drawer**: Click any code stop to inspect its diff and changed symbols; navigate stops with arrow keys or `[` / `]`, and close with `Esc`.
+## Reading a walkthrough
+
+- **Navigate.** Use the outline for one theme. For multiple themes, press `/` to search by theme, ticket, file, or symbol. The sidebar starts collapsed on narrow screens. Toggle it from the top left.
+- **Inspect code.** Move between stops with the arrow keys or `[` and `]`. Press `Esc` to close the diff. The full file index also includes unassigned changes.
+- **Check the evidence.** Outputs & reliability lists changed files, recorded checks, and gaps in coverage. Expand session history or Git commits when you need more context.
+
+When writing a guide, use `summary` for the cause and fix, `plain_idea` for a one-sentence explanation, and `core_idea` for the mechanism and its scope. Reserve `reliability` for actual checks and known limitations. See the [theworld skill](skills/theworld/SKILL.md) for a complete `guide.json` example.
 
 ## Install
 
@@ -88,7 +110,11 @@ theworld collect --format markdown
 theworld sessions
 ```
 
-The payload includes repository info, range, files (layer, symbols, line counts), commits, API and SQL changes, detected ticket IDs, matched local session turns (Codex, Claude Code, Antigravity), test files, recorded run logs, and an offline theme skeleton. `--file` returns a single file with its diff; `--no-sessions` skips local session discovery.
+The payload includes the range, files, symbols, line counts, commits, API and SQL changes, ticket IDs, test files, and a draft for each theme.
+
+- Keep the same range when inspecting one file, for example `theworld collect --commits 5 --file README.md`. The patch and layer counts cover only that file.
+- `--author me` matches the exact email in your Git config, falling back to your name. If a single endpoint diff cannot represent the selected commits, the range says `per-commit changes` and line counts accumulate across commits.
+- The CLI looks for local Codex, Claude Code, and Antigravity sessions. A file match alone requires a session within 24 hours of a commit, or within 24 hours of the current time for working tree changes. Add `--no-sessions` to both `collect` and `render` to skip local discovery.
 
 ## Render
 
@@ -106,7 +132,9 @@ theworld render --since today --out -
 - `--open`: opens the generated file in the default browser.
 - `--lang zh` / `--lang en`: overrides UI language (defaults to the guide's `language`, then English).
 
-On a clean working tree with no scope flags, `render` falls back to `today` and then to the last `20` commits so it never opens an empty page. Changed files not claimed by any theme remain in the bottom file index. When `outputs` or `reliability` are omitted, the page fills them from observed files, test paths, and recorded commands, stating clearly when none exist.
+On a clean working tree with no scope flags, `render` tries `today` and then the last `20` commits. It prints the chosen fallback range to stderr. Tour stops show the theme diff, while the full file index shows the entire range. If several themes share a file, use `key` or `commits` in your guide to identify the theme. Ties fall back to the range diff. The CLI warns about ambiguous matches and stops outside the range.
+
+Each check shows its source. Automatic collection counts only recognized standalone checks and labels missing outcomes as **Unknown**. Review session text, command output, and code before sharing the page.
 
 ## Development
 

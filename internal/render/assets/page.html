@@ -10,16 +10,28 @@ __THEWORLD_STYLE__
 </head>
 <body>
 <header class="masthead">
-  <span class="brand">The World</span>
-  <span class="sep" aria-hidden="true"></span>
+  <div class="brand-bar">
+    <span class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7">
+        <circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20M4 6.5q8 4 16 0M4 17.5q8-4 16 0"/>
+      </svg>
+      The World
+    </span>
+    <button type="button" id="toggle-sidebar" aria-controls="sidebar">
+      <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg>
+    </button>
+  </div>
   <div class="repo" id="repo"></div>
   <div class="tools">
-    <button type="button" id="copy" data-label="copy"></button>
+    <button type="button" id="copy">
+      <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12 4V3a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v8a1 1 0 0 0 1 1h1"/></svg>
+      <span id="copy-text" data-label="copy" aria-live="polite"></span>
+    </button>
     <button type="button" id="lang" data-label="lang"></button>
   </div>
 </header>
 <div class="layout">
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebar" aria-labelledby="side-label">
     <div class="side-head">
       <div class="side-title">
         <span id="side-label"></span>
@@ -27,12 +39,13 @@ __THEWORLD_STYLE__
       </div>
       <div class="search" id="search" hidden>
         <label class="sr" for="q" data-label="search"></label>
-        <input id="q" type="search" autocomplete="off">
+        <input id="q" type="search" autocomplete="off" aria-keyshortcuts="/">
+        <kbd aria-hidden="true">/</kbd>
       </div>
     </div>
     <nav id="themes"></nav>
   </aside>
-  <main class="main" id="main"></main>
+  <main class="main" id="main" tabindex="-1"></main>
 </div>
 <dialog class="drawer" id="drawer" aria-labelledby="drawer-title" tabindex="-1">
   <div class="drawer-bar">
@@ -47,6 +60,7 @@ __THEWORLD_STYLE__
     <h2 id="drawer-title"></h2>
     <p class="prose" id="drawer-summary"></p>
     <div id="drawer-symbols"></div>
+    <p class="meta" id="drawer-hint" role="status" hidden></p>
     <div class="diff-wrap" id="diff-wrap">
       <div class="diff-head" id="diff-head"></div>
       <pre class="diff" id="drawer-diff"></pre>

@@ -44,7 +44,7 @@ func run(args []string) (int, error) {
 	case "sessions":
 		return inspectSessions(ctx, args[1:])
 	case "version":
-		fmt.Println("theworld 0.2.0")
+		fmt.Println("theworld 0.2.2")
 		return 0, nil
 	case "skill":
 		return skillCommand(args[1:])
@@ -103,6 +103,7 @@ func collect(ctx context.Context, args []string) (int, error) {
 	if fs.NArg() != 0 || (*format != "json" && *format != "markdown") {
 		return 1, fmt.Errorf("invalid arguments")
 	}
+	o.File = *file
 	snap, err := gitdiff.Read(ctx, ".", o)
 	if err != nil {
 		return 1, err
@@ -174,12 +175,17 @@ func renderHTML(ctx context.Context, args []string) (int, error) {
 			alt, err := gitdiff.Read(ctx, ".", fallback)
 			if err == nil && (len(alt.Commits) > 0 || len(alt.Files) > 0) {
 				snap = alt
+				fmt.Fprintf(os.Stderr, "theworld: clean working tree, rendering %s\n", snap.Range)
 				break
 			}
 		}
 	}
 	report := analyzer.Analyze(snap)
-	page, err := render.Render(report, guide, render.Meta{Branch: repoBranch(ctx, snap.Root), Language: *lang})
+	doc := render.BuildDocument(report, guide, render.Meta{Branch: repoBranch(ctx, snap.Root), Language: *lang})
+	for _, warning := range doc.Warnings {
+		fmt.Fprintln(os.Stderr, "theworld: warning:", warning)
+	}
+	page, err := render.HTML(doc)
 	if err != nil {
 		return 1, err
 	}
