@@ -40,6 +40,22 @@ type CausalFlow struct {
 	After       []FlowStep `json:"after,omitempty"`
 }
 
+// Decision records a design constraint and its consequence in the author's words.
+type Decision struct {
+	Choice   string `json:"choice"`
+	Reason   string `json:"reason"`
+	Tradeoff string `json:"tradeoff,omitempty"`
+	StopID   string `json:"stop_id,omitempty"`
+}
+
+// Example describes observable behavior. A link to a test is not a test result.
+type Example struct {
+	Input  string `json:"input"`
+	Before string `json:"before,omitempty"`
+	After  string `json:"after"`
+	StopID string `json:"stop_id,omitempty"`
+}
+
 // ReliabilityInfo says whether the outputs hold, next to commands that were actually run.
 type ReliabilityInfo struct {
 	Summary  string           `json:"summary,omitempty"`  // one line on whether the output holds, and why
@@ -59,6 +75,8 @@ type GuideTheme struct {
 	CoreIdea        string                `json:"core_idea,omitempty"`
 	PlainIdea       string                `json:"plain_idea,omitempty"`
 	CausalFlow      *CausalFlow           `json:"causal_flow,omitempty"`
+	Decisions       []Decision            `json:"decisions,omitempty"`
+	Examples        []Example             `json:"examples,omitempty"`
 	Approach        string                `json:"approach,omitempty"`
 	ApproachBullets []string              `json:"approach_bullets,omitempty"`
 	TourStops       []analyzer.TourStop   `json:"tour_stops,omitempty"`
@@ -113,6 +131,10 @@ type ThemeView struct {
 	CoreIdea             string                `json:"core_idea,omitempty"`
 	PlainIdea            string                `json:"plain_idea,omitempty"`
 	CausalFlow           *CausalFlow           `json:"causal_flow,omitempty"`
+	Decisions            []Decision            `json:"decisions,omitempty"`
+	Examples             []Example             `json:"examples,omitempty"`
+	WhySource            string                `json:"why_source,omitempty"`
+	IdeaSource           string                `json:"idea_source,omitempty"`
 	ApproachBullets      []string              `json:"approach_bullets,omitempty"`
 	Tickets              []analyzer.TicketInfo `json:"tickets,omitempty"`
 	TourStops            []analyzer.TourStop   `json:"tour_stops,omitempty"`
@@ -133,6 +155,7 @@ type ThemeView struct {
 
 // Document is the JSON payload embedded in the HTML page.
 type Document struct {
+	Shared      bool         `json:"shared,omitempty"`
 	Title       string       `json:"title,omitempty"`
 	Summary     string       `json:"summary,omitempty"`
 	Language    string       `json:"language"`
@@ -184,7 +207,7 @@ func BuildDocument(report analyzer.Report, guide *GuideInput, meta Meta) Documen
 			}
 			doc.Warnings = append(doc.Warnings, validateReferences(theme, matched, report.Commits, net)...)
 			view := buildTheme(theme, matched, report, net)
-			doc.Warnings = append(doc.Warnings, validateFlowLinks(view)...)
+			doc.Warnings = append(doc.Warnings, validateStory(&view)...)
 			doc.Themes = append(doc.Themes, view)
 		}
 	}
@@ -234,6 +257,7 @@ func buildTheme(g GuideTheme, matched *analyzer.ThemeDossier, report analyzer.Re
 		Key: g.Key, Title: strings.TrimSpace(g.Title), Why: firstText(g.Why, g.Input, g.Requirement),
 		CoreIdea: firstText(g.CoreIdea, g.Approach), PlainIdea: strings.TrimSpace(g.PlainIdea),
 		CausalFlow: cleanCausalFlow(g.CausalFlow), ApproachBullets: g.ApproachBullets,
+		Decisions: slices.Clone(g.Decisions), Examples: slices.Clone(g.Examples),
 		Tickets: g.Tickets, Turns: g.Turns, Outputs: g.Outputs, TourStops: slices.Clone(g.TourStops),
 	}
 	paths := slices.Clone(g.Files)
@@ -245,11 +269,16 @@ func buildTheme(g GuideTheme, matched *analyzer.ThemeDossier, report analyzer.Re
 	var matchedLogs []sessions.Check
 	if matched != nil {
 		view.Title = firstText(view.Title, matched.Title)
-		view.Why = firstText(view.Why, matched.Requirement.Text)
-		if view.CoreIdea == "" {
-			view.CoreIdea = matched.Approach.Summary
+		if view.Why == "" && matched.Requirement.Text != "" {
+			view.Why, view.WhySource = matched.Requirement.Text, matched.Requirement.Provenance
+		}
+		if view.CoreIdea == "" && matched.Approach.Summary != "" {
+			view.CoreIdea, view.IdeaSource = matched.Approach.Summary, matched.Approach.Provenance
 			if len(view.ApproachBullets) == 0 {
 				view.ApproachBullets = matched.Approach.Highlights
+			}
+			if view.CoreIdea == view.Why {
+				view.CoreIdea, view.IdeaSource = "", ""
 			}
 		}
 		if g.Tickets == nil {
@@ -415,11 +444,7 @@ func cleanFlowSteps(steps []FlowStep) []FlowStep {
 }
 
 // Invalid references keep their explanation but cannot open a misleading diff.
-// Both the flow and its stops have already been copied from the input guide.
-func validateFlowLinks(theme ThemeView) []string {
-	if theme.CausalFlow == nil {
-		return nil
-	}
+func validateStory(theme *ThemeView) []string {
 	var warnings []string
 	withPatch := map[string]bool{}
 	for _, f := range theme.Files {
@@ -437,24 +462,53 @@ func validateFlowLinks(theme ThemeView) []string {
 		}
 		stops[stop.ID] = stop.File
 	}
-	for _, steps := range [][]FlowStep{theme.CausalFlow.Before, theme.CausalFlow.After} {
-		for i := range steps {
-			step := &steps[i]
-			if step.StopID == "" {
-				continue
+	resolve := func(id, kind, label string) string {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return ""
+		}
+		path, ok := stops[id]
+		switch {
+		case !ok:
+			warnings = append(warnings, fmt.Sprintf("theme %q %s %q references unknown stop_id %q", theme.Title, kind, label, id))
+		case path == "":
+			// Duplicate ID already reported above.
+		case !withPatch[path]:
+			warnings = append(warnings, fmt.Sprintf("theme %q %s %q has no theme diff for %q", theme.Title, kind, label, path))
+		default:
+			return id
+		}
+		return ""
+	}
+	if flow := theme.CausalFlow; flow != nil {
+		for _, steps := range [][]FlowStep{flow.Before, flow.After} {
+			for i, step := range steps {
+				steps[i].StopID = resolve(step.StopID, "step", step.Label)
 			}
-			path, ok := stops[step.StopID]
-			if !ok {
-				warnings = append(warnings, fmt.Sprintf("theme %q step %q references unknown stop_id %q", theme.Title, step.Label, step.StopID))
-			} else if path != "" {
-				if withPatch[path] {
-					continue
-				}
-				warnings = append(warnings, fmt.Sprintf("theme %q step %q has no theme diff for %q", theme.Title, step.Label, path))
-			}
-			step.StopID = ""
 		}
 	}
+	decisions := theme.Decisions[:0]
+	for i, d := range theme.Decisions {
+		d.Choice, d.Reason, d.Tradeoff = strings.TrimSpace(d.Choice), strings.TrimSpace(d.Reason), strings.TrimSpace(d.Tradeoff)
+		if d.Choice == "" || d.Reason == "" {
+			warnings = append(warnings, fmt.Sprintf("theme %q decision %d requires choice and reason", theme.Title, i+1))
+			continue
+		}
+		d.StopID = resolve(d.StopID, "decision", d.Choice)
+		decisions = append(decisions, d)
+	}
+	theme.Decisions = decisions
+	examples := theme.Examples[:0]
+	for i, e := range theme.Examples {
+		e.Input, e.Before, e.After = strings.TrimSpace(e.Input), strings.TrimSpace(e.Before), strings.TrimSpace(e.After)
+		if e.Input == "" || e.After == "" {
+			warnings = append(warnings, fmt.Sprintf("theme %q example %d requires input and after", theme.Title, i+1))
+			continue
+		}
+		e.StopID = resolve(e.StopID, "example", e.Input)
+		examples = append(examples, e)
+	}
+	theme.Examples = examples
 	return warnings
 }
 

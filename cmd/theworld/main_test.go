@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -128,7 +129,7 @@ func TestCommitFlagAndVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRun(t, "collect", "--no-sessions", "--commit", strings.TrimSpace(string(hash)))
-	if !strings.Contains(string(mustRun(t, "version")), "theworld 0.2.3") {
+	if !strings.Contains(string(mustRun(t, "version")), "theworld 0.2.4") {
 		t.Fatal("version")
 	}
 	code, _, err := runOutput(t, "tour")
@@ -211,4 +212,96 @@ func TestGuideSnapshot(t *testing.T) {
 	write(guide, `{"snapshot_id":"`+staged+`","themes":[{"title":"Stale","tour_stops":[{"file":"gone"}],"causal_flow":{"after":[{"label":"Step","stop_id":"unknown"}]}}]}`)
 	reject("2 warning", "--staged", "--check")
 	mustRun(t, append(render, "--staged", "--out", "-")...)
+}
+
+func TestSharePreviewAndExport(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	git(t, dir, "init", "-q")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("chosen.go", "package sample\nfunc Public() {}\n")
+	write("private-file", "omitted-content\n")
+	var snapshot analyzer.CollectPayload
+	if err := json.Unmarshal(mustRun(t, "collect", "--no-sessions"), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	guide := filepath.Join(t.TempDir(), "guide.json")
+	args := []string{"render", "--share", "--in", guide}
+	prefix := `{"snapshot_id":"` + snapshot.SnapshotID + `","themes":[{`
+	valid := prefix + `"title":"Show","tour_stops":[{"id":"one","file":"chosen.go"}],"files":["private-file","chosen.go"]}]}`
+	write(guide, valid)
+	preview := string(mustRun(t, append(args, "--check")...))
+	if !strings.Contains(preview, "original need, design rationale, observable outcomes, verification results") {
+		t.Fatalf("missing author guidance: %s", preview)
+	}
+	if !strings.Contains(preview, "chosen.go") || !strings.Contains(preview, "(untracked)") || !strings.Contains(preview, "1 of 2") || strings.Contains(preview, "<!DOCTYPE") {
+		t.Fatalf("unexpected preview: %s", preview)
+	}
+	page := string(mustRun(t, append(args, "--out", "-")...))
+	if !strings.HasPrefix(page, "<!DOCTYPE html>") || !strings.Contains(page, "func Public") || strings.Contains(page, "private-file") || strings.Contains(page, "omitted-content") {
+		t.Fatal("wrong shared file set")
+	}
+	for _, bad := range []string{
+		`{}`, prefix + `"files":["private-file"]}]}`,
+		strings.ReplaceAll(valid, "chosen.go", "absent.go"),
+		prefix + `"tour_stops":[{"file":"chosen.go"}],"examples":[{"input":"A","after":"B","stop_id":"wrong"}]}]}`,
+	} {
+		write(guide, bad)
+		if code, b, err := runOutput(t, append(args, "--out", "-")...); code == 0 || err == nil || len(b) != 0 {
+			t.Fatalf("invalid share accepted: %s", bad)
+		}
+	}
+	write(guide, valid)
+	write("private-file", "different content\n")
+	if code, b, err := runOutput(t, append(args, "--out", "-")...); code == 0 || len(b) != 0 || err == nil || !strings.Contains(err.Error(), "snapshot_id") {
+		t.Fatal("share bypassed the full snapshot check")
+	}
+}
+
+func TestDemoWithoutGit(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("PATH", dir)
+	for _, lang := range []string{"en", "zh"} {
+		page := string(mustRun(t, "demo", "--lang", lang, "--out", "-"))
+		for _, s := range []string{"<!DOCTYPE html>", `"language":"` + lang + `"`, "GET /previews/forest", "TestCardPreviews", "previews.ByID(id)"} {
+			if !strings.Contains(page, s) {
+				t.Errorf("demo missing %s", s)
+			}
+		}
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("demo wrote files in the current directory", files, err)
+	}
+	for _, args := range [][]string{{"demo", "--out", "-", "--open"}, {"demo", "--lang", "unknown"}} {
+		if code, b, err := runOutput(t, args...); code == 0 || len(b) != 0 || err == nil {
+			t.Fatal(args)
+		}
+	}
+}
+
+func TestDefaultPagesArePrivateAndUnique(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
+	first, err := writePage("first", "", "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := writePage("second", "", "sample")
+	if err != nil || first == second || filepath.Dir(first) != dir || !strings.HasSuffix(first, ".html") {
+		t.Fatal(first, second, err)
+	}
+	if b, err := os.ReadFile(first); err != nil || string(b) != "first" {
+		t.Fatal("first page overwritten", err)
+	}
+	if st, err := os.Stat(first); err != nil || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
+		t.Fatal("temporary page permissions", st, err)
+	}
 }

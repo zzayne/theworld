@@ -30,6 +30,8 @@ Keep the original scope when adding `--file`, for example `theworld collect --co
 
 Save the top-level `snapshot_id` from the full JSON collection. Copy it verbatim into the top level of your guide. A `--file` lookup is only for inspection and has no snapshot ID. Write the collection, guide, and HTML outside the working tree so they cannot change the snapshot. If the working tree is empty and you meant to explain recent commits, collect again with an explicit range.
 
+For an introduction without touching a repository, run `theworld demo` or `theworld demo --lang zh`. The card gallery and its checks are bundled examples. Never attribute their results to the user's change.
+
 ## 2. Gather real context beyond the diff
 
 Before drafting `guide.json`, actively pull context from every source available in your environment instead of guessing from code lines alone:
@@ -43,6 +45,8 @@ Before drafting `guide.json`, actively pull context from every source available 
    - Whenever the change relates to an architectural decision, recurring bug, product spec, or domain rule, query any connected memory or knowledge MCP (such as Memory MCP, Notion, Confluence) or nearby design docs to recover prior context and constraints that explain *why* the solution looks the way it does.
 
 If a tool is unavailable or finds nothing, move on honestly — never invent ticket fields, past decisions, or test results, and distinguish recovered context from diff-based inference.
+
+Look at `why_source` and `idea_source` on each collected theme. A Git subject may describe the change without stating the original request. A session summary may only report that a command ran. Trace a real input through the changed code to its observable result before drafting the explanation. State the design constraint and its consequence in your own words. Never invent deliberations or imply that the model considered an alternative without evidence.
 
 ## 3. Writing style: direct human explanation, stay on the main question
 
@@ -63,7 +67,13 @@ Write like a senior engineer explaining the change to a teammate at their desk �
 - **Link the diagram to code.** Give a relevant `tour_stops[]` entry a short, stable `id` unique within its theme. Set the step's `stop_id` to that exact ID. Link the cause and the fix to the same stop when they share a diff. For a verification step, reference the test stop with `role: "test"`. Leave steps without a concrete patch unlinked. Use a precise, case-sensitive `symbol` visible in the patch. Check it with `collect --file` in the original range.
 - **`tour_stops[].summary`:** State what that stop achieves in the story and how it carries the core idea, pointing at a real changed symbol or declaration — never dry code labels ("Checks guard and branch").
 
-### 3. Idiomatic prose — no Caveman telegraphing, no translationese
+### 3. Connect a decision to observable behavior
+
+- When a choice matters, write a short `decisions[]` entry with `choice` and `reason`. Include `tradeoff` for a real cost or boundary. Link `stop_id` to the implementation that enforces this choice. Avoid repeating the summary.
+- Use `examples[]` when you can name an actual `input` and the observable result `after`. Add `before` only if known. Include a boundary case or an unchanged case where it explains the scope. For a refactor, show which behavior is preserved. A link to a test via `stop_id` helps the reader inspect the assertion. It does not prove the test ran.
+- Use source-backed, non-sensitive examples. Label an expected result as expected when you inferred it from the code. Omit these optional sections when you lack evidence. Keep actual runs in `reliability`.
+
+### 4. Idiomatic prose — no Caveman telegraphing, no translationese
 
 - **Refuse telegraph fragments.** Never write `"A didn't work. Key is B. C triggers D. Fixed in E."`
 - **Write natively in the target `language`.** When `language` is `"zh"`, use crisp, conversational engineering Chinese — short sentences, natural conjunctions, plain verbs. Avoid stiff English-to-Chinese translationese (such as `"没有为该事件选择幂等返回分支"` or `"验证了超时与重复入账之间的关系"`), avoid dumping internal struct names unless needed, and never leak test-fixture sample counts into mechanism explanations.
@@ -93,9 +103,13 @@ theworld render --since today --in /tmp/guide.json --open
 
 Reuse the same scope flags you passed to `collect`. Run `--check` first to verify the snapshot and catch reference warnings without writing HTML. If the ID differs, confirm the scope flags, collect again and review the changed evidence, narrative, checks and links before updating the ID. Never drop or replace the ID just to pass validation. A matching ID covers Git changes only. Verify session evidence separately.
 
+`--check` also reports gaps in the authored need, rationale, outcomes or verification. Treat them as prompts to inspect the evidence. Leave unknowns open. Passing the check confirms the snapshot and links, without certifying the narrative or test results.
+
 `--in -` reads the guide from stdin. Normal rendering prints the HTML path. Give the user that path and a one-sentence summary of the tour.
 
 With no `--out`, the file is created in the system temp directory. `--out <path>` writes there. `--out -` writes HTML to stdout and cannot be combined with `--open`.
+
+For a file intended for teammates, prefer `--share`. Preview with `theworld render --since today --in /tmp/guide.json --share --check` using the original scope, then run it without `--check`. Each theme needs explicit tour stops. Review every listed file, especially untracked files. Share mode includes the entire selected file patch within the theme, even if a stop highlights just one symbol. It includes guide text and verification summaries but skips sessions, ticket records, commits, raw commands and output. Review sensitive text and patch context manually. A failed share check must not fall back to a full export.
 
 ## guide.json
 
@@ -137,9 +151,16 @@ Make sure `"language"` matches the language you write the guide text in (`"zh"` 
           {"label": "Commit ledger & enqueue email", "kind": "fix", "detail": "Webhook responds well under 3s across checkout and renewal flows.", "stop_id": "entry"}
         ]
       },
-      "approach_bullets": [
-        "Enforce idempotency at the shared webhook entry point instead of per product flow",
-        "Keep ledger writes synchronous and move only receipt emails to the async queue"
+      "decisions": [
+        {
+          "choice": "Claim the payment ID at the shared entry point",
+          "reason": "Both checkout and subscription callbacks reach this handler. A single atomic claim also covers concurrent deliveries.",
+          "tradeoff": "The claim must be coordinated with the ledger write so a failed write can be retried.",
+          "stop_id": "claim"
+        }
+      ],
+      "examples": [
+        {"input": "Two deliveries of the same payment ID", "before": "Two ledger entries", "after": "One entry and a successful acknowledgment for the duplicate", "stop_id": "entry"}
       ],
       "tour_stops": [
         {

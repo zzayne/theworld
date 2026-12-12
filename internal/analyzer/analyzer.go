@@ -226,7 +226,7 @@ func (r Report) Markdown() string {
 		if t.Approach.Summary == "" {
 			b.WriteString("No design rationale was recorded for this range.\n")
 		} else {
-			fmt.Fprintln(&b, t.Approach.Summary)
+			fmt.Fprintf(&b, "%s (%s)\n", t.Approach.Summary, t.Approach.Source)
 		}
 		for _, point := range t.Approach.Highlights {
 			fmt.Fprintf(&b, "- %s\n", point)

@@ -137,6 +137,28 @@ test("end-to-end download, SHA-256 verify, cache hit, JSON stdout purity, and ta
     const parsed = JSON.parse(r2.stdout);
     assert.ok(Array.isArray(parsed.files), "stdout must contain the file list");
     assert.ok(parsed.files.length >= 1, "untracked file should be collected");
+    assert.match(parsed.snapshot_id, /^v1:[0-9a-f]{64}$/);
+
+    const demo = await launch(["demo", "--lang", "zh", "--out", "-"], { cwd: tmp, env });
+    assert.equal(demo.status, 0, demo.stderr);
+    assert.match(demo.stdout, /^<!DOCTYPE html>/);
+    assert.match(demo.stdout, /为什么两张卡片/);
+    assert.match(demo.stdout, /TestCardPreviews/);
+
+    const guide = path.join(tmp, "guide.json");
+    fs.writeFileSync(guide, JSON.stringify({
+      snapshot_id: parsed.snapshot_id,
+      themes: [{ title: "Feature", tour_stops: [{ file: "feature.go" }] }],
+    }));
+    const shareArgs = ["render", "--share", "--in", guide];
+    const preview = await launch([...shareArgs, "--check"], { cwd: repo, env });
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /feature\.go.*untracked/);
+    const shared = await launch([...shareArgs, "--out", "-"], { cwd: repo, env });
+    assert.equal(shared.status, 0, shared.stderr);
+    assert.match(shared.stdout, /^<!DOCTYPE html>/);
+    assert.match(shared.stdout, /"shared":true/);
+    assert.equal(downloads(), 1);
 
     // Tampered checksum on fresh cache MUST fail before execution
     fs.writeFileSync(checksumFile, tamperedSum);

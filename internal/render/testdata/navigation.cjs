@@ -10,6 +10,7 @@ const document = {
       focus() { document.activeElement = this; },
       setAttribute() {},
       showModal() { this.open = true; },
+      close() { this.open = false; },
       getBoundingClientRect() { return { top: 0 }; },
       querySelector(s) { return s === ".target" && this.innerHTML.includes(" target") ? this : null; },
     });
@@ -42,6 +43,34 @@ assert.match(nodes.main.innerHTML, /View test/);
 nodes.copy.onclick();
 assert.match(copied, /Broken \(Stop 2\)/);
 assert.match(copied, /core.go · B/);
+assert.match(copied, /Keep URLs.*Stop 1/);
+assert.match(copied, /Trade-off · One lookup/);
+assert.match(copied, /Forest.*Stop 2/);
+assert.match(copied, /Before · Ocean/);
+assert.match(nodes.main.innerHTML, /Links &lt;exist&gt;/);
+click("main", "story-link", 0);
+assert.equal(nodes["drawer-title"].textContent, "First");
+assert.match(html, /<dialog [^>]*id="drawer"[^>]*closedby="any"/);
+// Exercise the fallback used by browsers without native dialog light dismissal.
+const drawer = nodes.drawer;
+drawer.getBoundingClientRect = () => ({ left: 360, top: 0 });
+function pressAndClick(start, end, target = drawer) {
+  drawer.onpointerdown({ target, clientX: start });
+  drawer.onclick({ target: drawer, clientX: end });
+}
+pressAndClick(500, 500); // Blank space inside the drawer.
+pressAndClick(500, 100, nodes["drawer-diff"]); // Drag text out of the panel.
+pressAndClick(100, 500);
+assert.equal(drawer.open, true);
+pressAndClick(100, 100);
+assert.equal(drawer.open, false);
+click("main", "story-link", 0);
+assert.equal(drawer.open, true);
+nodes.close.onclick();
+assert.equal(drawer.open, false);
+click("main", "story-link", 1);
+assert.equal(nodes["drawer-title"].textContent, "Second");
+assert.match(nodes["drawer-diff"].innerHTML, /add target">\+fixed/);
 click("main", "flow-step issue", 0);
 assert.equal(nodes["drawer-title"].textContent, "Second");
 assert.match(nodes["drawer-symbols"].innerHTML, /<details class="fold"><summary>Changed symbols · 6/);
@@ -78,6 +107,8 @@ assert.equal(nodes.next.disabled, true);
 nodes.lang.onclick();
 assert.match(nodes["drawer-progress"].innerHTML, /文件 2 \/ 2/);
 assert.match(nodes.main.innerHTML, /看测试/);
+assert.match(nodes.main.innerHTML, /输入与输出对照/);
+assert.match(nodes.main.innerHTML, /方案取舍/);
 
 // Competing edits cannot safely be resolved by taking the first match.
 click("main", "stop", 3);
@@ -110,3 +141,10 @@ listeners.keydown({ key: "Escape" });
 assert.equal(nodes.sidebar.hidden, true);
 click("main", "flow-step", 0);
 assert.equal(nodes["drawer-title"].textContent, "Other stop");
+assert.doesNotMatch(nodes.main.innerHTML, /class="examples"|class="decision"/);
+nodes.q.value = "One lookup";
+nodes.q.oninput();
+assert.match(nodes.main.innerHTML, /Keep URLs/);
+nodes.q.value = "Ocean";
+nodes.q.oninput();
+assert.doesNotMatch(nodes.themes.innerHTML, /Another theme/);

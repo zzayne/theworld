@@ -368,6 +368,8 @@ func TestViewerNavigation(t *testing.T) {
 				{Title: "Ambiguous", File: "core.go", Symbol: "Other"},
 				{Title: "Literal", File: "core.go", Symbol: "Better()"},
 			},
+			Decisions: []Decision{{Choice: "Keep URLs", Reason: "Links <exist>", Tradeoff: "One lookup", StopID: "first"}},
+			Examples:  []Example{{Input: "Forest", Before: "Ocean", After: "Forest", StopID: "second"}},
 			CausalFlow: &CausalFlow{
 				Before: []FlowStep{{Label: "Plain"}, {Label: "Broken", Kind: "issue", StopID: "second"}},
 				After:  []FlowStep{{Label: "Fix", Kind: "fix", StopID: "first"}, {Label: "Test", StopID: "second"}},
@@ -444,7 +446,7 @@ func TestPageChrome(t *testing.T) {
 		"Core logic",
 		"视图交互",
 		"配置工程",
-		"测试覆盖",
+		"测试代码",
 		"新增",
 		"修改",
 		"移除",

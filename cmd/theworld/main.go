@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zzayne/theworld/internal/analyzer"
+	"github.com/zzayne/theworld/internal/demo"
 	"github.com/zzayne/theworld/internal/gitdiff"
 	"github.com/zzayne/theworld/internal/integrate"
 	"github.com/zzayne/theworld/internal/render"
@@ -31,12 +32,28 @@ func main() {
 	os.Exit(n)
 }
 
+const usage = `Usage: theworld <command> [options]
+
+  demo      Try a built-in walkthrough outside any repository
+  collect   Gather a Git change for your agent
+  render    Check a guide or turn it into a standalone HTML file
+  skill     Print or install the agent instructions
+  sessions  Inspect local session matches
+  version   Print the CLI version
+
+Try 'theworld demo --open' or 'theworld render --help'.`
+
 func run(args []string) (int, error) {
 	if len(args) == 0 {
-		return 1, fmt.Errorf("usage: theworld collect|render|skill|sessions|version")
+		return 1, fmt.Errorf("%s", usage)
 	}
 	ctx := context.Background()
 	switch args[0] {
+	case "help", "--help", "-h":
+		fmt.Println(usage)
+		return 0, nil
+	case "demo":
+		return demoCommand(args[1:])
 	case "collect":
 		return collect(ctx, args[1:])
 	case "render":
@@ -44,13 +61,37 @@ func run(args []string) (int, error) {
 	case "sessions":
 		return inspectSessions(ctx, args[1:])
 	case "version":
-		fmt.Println("theworld 0.2.3")
+		fmt.Println("theworld 0.2.4")
 		return 0, nil
 	case "skill":
 		return skillCommand(args[1:])
 	default:
 		return 1, fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func demoCommand(args []string) (int, error) {
+	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
+	lang := fs.String("lang", "en", "zh or en")
+	out := fs.String("out", "", "HTML path, or - for stdout")
+	open := fs.Bool("open", false, "open the HTML file in the default browser")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0, nil
+		}
+		return 1, err
+	}
+	if fs.NArg() != 0 || (*lang != "zh" && *lang != "en") {
+		return 1, fmt.Errorf("usage: theworld demo [--lang en|zh] [--out path] [--open]")
+	}
+	if *out == "-" && *open {
+		return 1, fmt.Errorf("--open cannot be combined with --out -")
+	}
+	doc, err := demo.Walkthrough(*lang)
+	if err != nil {
+		return 1, err
+	}
+	return outputHTML(doc, *out, "card-gallery", *open)
 }
 
 func skillCommand(args []string) (int, error) {
@@ -148,6 +189,7 @@ func renderHTML(ctx context.Context, args []string) (int, error) {
 	addScope(fs, &o)
 	in := fs.String("in", "", "guide JSON file, or - for stdin")
 	check := fs.Bool("check", false, "verify the guide snapshot_id and references without writing HTML")
+	share := fs.Bool("share", false, "export only the guide narrative, verification summary and explicit tour stop patches")
 	out := fs.String("out", "", "HTML path, or - for stdout")
 	lang := fs.String("lang", "", "zh or en")
 	open := fs.Bool("open", false, "open the HTML file in the default browser")
@@ -171,6 +213,12 @@ func renderHTML(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	pinned := guide != nil && guide.SnapshotID != ""
+	if *share && !pinned {
+		return 1, fmt.Errorf("--share requires --in with a snapshot_id from theworld collect")
+	}
+	if *share {
+		o.NoSessions = true
+	}
 	if *check && !pinned {
 		return 1, fmt.Errorf("--check requires --in with a snapshot_id from theworld collect")
 	}
@@ -194,31 +242,94 @@ func renderHTML(ctx context.Context, args []string) (int, error) {
 		}
 	}
 	report := analyzer.Analyze(snap)
-	doc := render.BuildDocument(report, guide, render.Meta{Branch: repoBranch(ctx, snap.Root), Language: *lang})
+	var doc render.Document
+	if *share {
+		doc = render.BuildShared(report, guide, render.Meta{Language: *lang})
+	} else {
+		doc = render.BuildDocument(report, guide, render.Meta{Branch: repoBranch(ctx, snap.Root), Language: *lang})
+	}
 	for _, warning := range doc.Warnings {
 		fmt.Fprintln(os.Stderr, "theworld: warning:", warning)
 	}
+	if (*check || *share) && len(doc.Warnings) > 0 {
+		return 1, fmt.Errorf("guide check failed with %d warning(s)", len(doc.Warnings))
+	}
 	if *check {
-		if len(doc.Warnings) > 0 {
-			return 1, fmt.Errorf("guide check failed with %d warning(s)", len(doc.Warnings))
+		printGuideGaps(guide, *share)
+		if *share {
+			printSharePreview(doc, len(snap.Files))
+			return 0, nil
 		}
 		fmt.Fprintf(os.Stdout, "Guide checked against %s (%d files)\n", snap.Range, len(snap.Files))
 		return 0, nil
 	}
+	name := renderName(snap.Root)
+	if *share {
+		name = "shared"
+	}
+	return outputHTML(doc, *out, name, *open)
+}
+
+// Only flag absent author input. Git can supply filenames but cannot tell us
+// what the user asked for or which trade-offs were intentional.
+func printGuideGaps(guide *render.GuideInput, share bool) {
+	if len(guide.Themes) == 0 {
+		fmt.Println("No authored themes. The page will use the automatic Git analysis.")
+	}
+	for i, theme := range guide.Themes {
+		var gaps []string
+		if strings.TrimSpace(theme.Why+theme.Input+theme.Requirement) == "" {
+			gaps = append(gaps, "original need")
+		}
+		if strings.TrimSpace(theme.CoreIdea+theme.Approach+theme.PlainIdea) == "" && len(theme.Decisions) == 0 {
+			gaps = append(gaps, "design rationale")
+		}
+		if len(theme.Outputs) == 0 && len(theme.Examples) == 0 {
+			gaps = append(gaps, "observable outcomes")
+		}
+		r := theme.Reliability
+		if r == nil || strings.TrimSpace(r.Summary) == "" && len(r.Checks) == 0 && (share || len(r.Verified) == 0) {
+			gaps = append(gaps, "verification results")
+		}
+		if len(gaps) > 0 {
+			fmt.Printf("Theme %d leaves these out of the authored guide: %s. Add only what the evidence supports.\n", i+1, strings.Join(gaps, ", "))
+		}
+	}
+}
+
+func printSharePreview(doc render.Document, total int) {
+	paths := map[string]bool{}
+	fmt.Println("Shared guide includes authored text, verification summaries, caveats and these full file patches:")
+	for i, theme := range doc.Themes {
+		fmt.Printf("  %d. %q\n", i+1, theme.Title)
+		for _, file := range theme.Files {
+			paths[file.Path] = true
+			note := ""
+			if file.Status == "?" {
+				note = " (untracked)"
+			}
+			fmt.Printf("     %q +%d -%d%s\n", file.Path, file.Added, file.Deleted, note)
+		}
+	}
+	fmt.Printf("%d of %d files included. No session history, ticket records, commit history, commands or command output.\n", len(paths), total)
+	fmt.Println("Review the text and full patches for sensitive content before sharing.")
+}
+
+func outputHTML(doc render.Document, out, name string, open bool) (int, error) {
 	page, err := render.HTML(doc)
 	if err != nil {
 		return 1, err
 	}
-	if *out == "-" {
+	if out == "-" {
 		_, err = io.WriteString(os.Stdout, page)
 		return 0, err
 	}
-	path, err := writePage(page, *out, renderName(snap.Root))
+	path, err := writePage(page, out, name)
 	if err != nil {
 		return 1, err
 	}
 	fmt.Println(path)
-	if *open {
+	if open {
 		u := url.URL{Scheme: "file", Path: path}
 		if err := openBrowser(u.String()); err != nil {
 			return 1, err
@@ -250,24 +361,30 @@ func readGuide(path string) (*render.GuideInput, error) {
 }
 
 func writePage(page, out, repo string) (string, error) {
-	path := out
-	if path == "" {
-		path = filepath.Join(os.TempDir(), fmt.Sprintf("theworld-%s-%s.html", repo, time.Now().Format("20060102-150405")))
-		for i := 1; ; i++ {
-			if _, err := os.Stat(path); os.IsNotExist(err) {
-				break
-			}
-			path = filepath.Join(os.TempDir(), fmt.Sprintf("theworld-%s-%s-%d.html", repo, time.Now().Format("20060102-150405"), i))
+	if out == "" {
+		pattern := fmt.Sprintf("theworld-%s-%s-*.html", repo, time.Now().Format("20060102-150405"))
+		file, err := os.CreateTemp("", pattern)
+		if err != nil {
+			return "", err
 		}
+		_, err = file.WriteString(page)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			os.Remove(file.Name())
+			return "", err
+		}
+		return filepath.Abs(file.Name())
 	}
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(out)
 	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(abs, []byte(page), 0644); err != nil {
+	if err := os.WriteFile(abs, []byte(page), 0600); err != nil {
 		return "", err
 	}
 	return abs, nil

@@ -16,7 +16,7 @@
       core: "核心逻辑",
       ui: "视图交互",
       config: "配置工程",
-      test: "测试覆盖",
+      test: "测试代码",
       docs: "文档",
     },
   };
@@ -34,6 +34,7 @@
     en: {
       copy: "Copy tour",
       copied: "Copied",
+      copyFailed: "Copy failed",
       lang: "中文",
       search: "Search themes",
       themes: "Themes",
@@ -44,6 +45,12 @@
       why: "Why this changed",
       idea: "How it works",
       outputs: "Outputs & reliability",
+      decisions: "Design choices",
+      tradeoff: "Trade-off",
+      examples: "Behavior by input",
+      input: "Input",
+      shared: "Selected changes",
+      git: "From Git",
       produced: "Changes",
       reliable: "Verification",
       tour: "Code walkthrough",
@@ -92,6 +99,7 @@
     zh: {
       copy: "复制导览",
       copied: "已复制",
+      copyFailed: "复制失败",
       lang: "EN",
       search: "搜索主题",
       themes: "变更主题",
@@ -102,6 +110,12 @@
       why: "为什么变更",
       idea: "实现思路",
       outputs: "输出与可靠性",
+      decisions: "方案取舍",
+      tradeoff: "代价与边界",
+      examples: "输入与输出对照",
+      input: "输入",
+      shared: "精选变更",
+      git: "来自 Git",
       produced: "变更内容",
       reliable: "验证结果",
       tour: "代码导览",
@@ -151,6 +165,7 @@
   let lang = data.language === "zh" ? "zh" : "en";
   let themeIndex = 0;
   let query = "";
+  let chosenAnchor = null;
   let sequence = [];
   let seqAt = 0;
   const narrow = window.matchMedia("(max-width: 860px)");
@@ -179,7 +194,9 @@
         const tickets = (theme.tickets || []).map((t) => `${t.id} ${t.title}`).join(" ");
         const files = (theme.files || []).map((f) => f.path).join(" ");
         const stops = (theme.tour_stops || []).map((s) => `${s.title} ${s.symbol || ""}`).join(" ");
-        return `${theme.title} ${theme.key} ${theme.why || ""} ${theme.plain_idea || ""} ${theme.core_idea || ""} ${tickets} ${files} ${stops}`
+        const decisions = (theme.decisions || []).map((d) => [d.choice, d.reason, d.tradeoff].join(" ")).join(" ");
+        const examples = (theme.examples || []).map((e) => [e.input, e.before, e.after].join(" ")).join(" ");
+        return `${theme.title} ${theme.key} ${theme.why || ""} ${theme.plain_idea || ""} ${theme.core_idea || ""} ${tickets} ${files} ${stops} ${decisions} ${examples}`
           .toLowerCase()
           .includes(q);
       });
@@ -289,6 +306,42 @@
     return step.stop_id ? (theme.tour_stops || []).findIndex((stop) => stop.id === step.stop_id) : -1;
   }
 
+  function storyLink(theme, item) {
+    const i = flowStop(theme, item);
+    if (i < 0) return "";
+    const stop = theme.tour_stops[i];
+    const label = tr(stop.role === "test" ? "viewTest" : "viewCode");
+    return `<button type="button" class="story-link" data-path="${esc(stop.file)}" data-theme="${themeIndex}" data-stop-index="${i}" data-side="after" aria-haspopup="dialog">${esc(label)}<span aria-hidden="true"> ↗</span><span class="sr"> · ${esc(item.input || item.choice)} · ${esc(stop.title || stop.file)}</span></button>`;
+  }
+
+  function decisionBlock(theme) {
+    if (!theme.decisions?.length) return "";
+    return `<h3>${esc(tr("decisions"))}</h3>` + theme.decisions.map((d) =>
+      `<article class="decision"><strong>${esc(d.choice)}</strong> ${storyLink(theme, d)}
+        <p class="prose">${esc(d.reason)}</p>
+        ${d.tradeoff ? `<p class="tradeoff"><span>${esc(tr("tradeoff"))}</span> ${esc(d.tradeoff)}</p>` : ""}
+      </article>`
+    ).join("");
+  }
+
+  function exampleBlock(theme) {
+    const examples = theme.examples || [];
+    if (!examples.length) return "";
+    const before = examples.some((e) => e.before);
+    const cells = (e) => [
+      ["input", e.input],
+      ...(before ? [["beforeFlow", e.before || "—"]] : []),
+      ["afterFlow", e.after],
+    ];
+    return `<h3 id="example-title">${esc(tr("examples"))}</h3><table aria-labelledby="example-title" class="examples">
+      <thead><tr>${cells(examples[0]).map(([key]) => `<th scope="col">${esc(tr(key))}</th>`).join("")}</tr></thead>
+      <tbody>${examples.map((e) => `<tr>${cells(e).map(([key, text]) => {
+        const tag = key === "input" ? 'th scope="row"' : "td";
+        const link = key === "input" ? storyLink(theme, e) : "";
+        return `<${tag}><span class="case-label" aria-hidden="true">${esc(tr(key))}</span><span class="case-value">${esc(text)}${link}</span></${key === "input" ? "th" : "td"}>`;
+      }).join("")}</tr>`).join("")}</tbody></table>`;
+  }
+
   function flowChain(theme, steps, side) {
     return (steps || [])
       .map((step, index) => {
@@ -347,7 +400,10 @@
 
   function markdown(theme) {
     if (!theme) return "";
-    const lines = [`# ${theme.title || ""}`, "", `## ${tr("why")}`, "", theme.why || tr("emptyWhy")];
+    const lines = [`# ${single() && data.title ? data.title : theme.title || ""}`];
+    if (single() && data.summary) lines.push("", data.summary);
+    lines.push("", `## ${tr("why")}`, "", theme.why || tr("emptyWhy"));
+    if (theme.why_source) lines.push(`_${tr(theme.why_source)}_`);
     if (theme.tickets && theme.tickets.length) {
       lines.push("", `### ${tr("tickets")}`);
       theme.tickets.forEach((ticket) => {
@@ -360,10 +416,21 @@
     }
     lines.push("", `## ${tr("idea")}`, "");
     if ((theme.plain_idea || "").trim()) lines.push(`**${tr("plainIdea")}.** ${theme.plain_idea.trim()}`, "");
-    lines.push(theme.core_idea || tr("emptyIdea"));
+    if (theme.core_idea) lines.push(theme.core_idea);
+    else if (!theme.plain_idea && !theme.causal_flow && !theme.decisions?.length) lines.push(tr("emptyIdea"));
+    if (theme.idea_source) lines.push(`_${tr(theme.idea_source)}_`);
     const flowLines = causalFlowMarkdown(theme);
     if (flowLines.length) lines.push("", ...flowLines);
     (theme.approach_bullets || []).forEach((item) => lines.push(`- ${item}`));
+    const stopRef = (item) => {
+      const i = flowStop(theme, item);
+      return i < 0 ? "" : ` (${tr("station")} ${i+1})`;
+    };
+    if (theme.decisions?.length) lines.push("", `### ${tr("decisions")}`, "");
+    (theme.decisions || []).forEach((d) => {
+      lines.push(`- **${d.choice}**${stopRef(d)} · ${d.reason}`);
+      if (d.tradeoff) lines.push(`  - ${tr("tradeoff")} · ${d.tradeoff}`);
+    });
     if (theme.tour_stops && theme.tour_stops.length) {
       lines.push("", `### ${tr("tour")}`, "");
       theme.tour_stops.forEach((stop, i) => {
@@ -376,7 +443,13 @@
     lines.push("", `## ${tr("outputs")}`, "", `### ${tr("produced")}`, "");
     const produced = outputLines(theme);
     if (produced.length) produced.forEach((item) => lines.push(`- ${item}`));
-    else lines.push(`- ${tr("empty")}`);
+    else if (!theme.examples?.length) lines.push(`- ${tr("empty")}`);
+    if (theme.examples?.length) lines.push("", `### ${tr("examples")}`, "");
+    (theme.examples || []).forEach((e) => {
+      lines.push(`- ${e.input}${stopRef(e)}`);
+      if (e.before) lines.push(`  - ${tr("beforeFlow")} · ${e.before}`);
+      lines.push(`  - ${tr("afterFlow")} · ${e.after}`);
+    });
     (theme.test_files || []).forEach((path) => lines.push(`- \`${path}\``));
     lines.push("", `### ${tr("reliable")}`, "");
     const info = reliability(theme);
@@ -384,7 +457,9 @@
     const checks = info.checks || [];
     if (summary) lines.push(summary, "");
     (info.verified || []).forEach((item) => lines.push(`- ${item}`));
+    if (info.caveats?.length) lines.push("", `**${tr("caveats")}**`);
     (info.caveats || []).forEach((item) => lines.push(`- ${item}`));
+    if (checks.length) lines.push("", `**${tr("checks")}**`);
     checks.forEach((check) => {
       let row = `- \`${check.command || ""}\` · ${check.status || "unknown"}`;
       if (check.source) row += ` · ${tr(check.source)}`;
@@ -407,9 +482,17 @@
       const area = document.createElement("textarea");
       area.value = text;
       document.body.append(area);
-      area.select();
-      document.execCommand("copy");
-      area.remove();
+      try {
+        area.select();
+        if (!document.execCommand("copy")) throw new Error("Copy declined");
+      } catch (_) {
+        button.textContent = tr("copyFailed");
+        setTimeout(() => { button.textContent = tr("copy"); }, 1800);
+        return;
+      } finally {
+        area.remove();
+        document.getElementById("copy").focus({ preventScroll: true });
+      }
     }
     button.textContent = tr("copied");
     setTimeout(() => {
@@ -600,7 +683,7 @@
   function applyChrome() {
     setSidebar(!document.getElementById("sidebar").hidden);
     document.documentElement.lang = lang === "zh" ? "zh" : "en";
-    document.title = data.title || `${data.repo} · The World`;
+    document.title = data.title || `${data.repo || current()?.title || tr("shared")} · The World`;
     document.querySelectorAll("[data-label]").forEach((el) => {
       const key = el.dataset.label;
       if (copy.en[key]) el.textContent = tr(key);
@@ -613,9 +696,11 @@
     const branch = compactBranch(data.repo, data.branch);
     const when = formatWhen(data.generated_at);
     const bits = [];
+    if (data.shared) bits.push(`<span class="repo-name">${esc(tr("shared"))}</span>`);
     if (data.repo) bits.push(`<span class="repo-name">${esc(data.repo)}</span>`);
     if (branch) bits.push(`${icon("branch")}<span class="branch" title="${esc(data.branch || "")}">${esc(branch)}</span>`);
-    const range = lang === "zh" && data.range === "Staged" ? "暂存区"
+    const range = lang === "zh" && data.range === "Demo" ? "示例"
+      : lang === "zh" && data.range === "Staged" ? "暂存区"
       : lang === "zh" && data.range === "Working tree" ? "工作区" : data.range;
     if (range) bits.push(`<span class="repo-range">${esc(range)}</span>`);
     if (when.label) bits.push(`<time datetime="${esc(data.generated_at || "")}" title="${esc(when.title)}">${esc(when.label)}</time>`);
@@ -642,7 +727,7 @@
       tocLink("sec-idea", tr("idea")),
       stops ? `<div class="toc-stops">${stops}</div>` : "",
       tocLink("sec-outputs", tr("outputs")),
-      tocLink("sec-refs", tr("refs")),
+      data.shared ? "" : tocLink("sec-refs", tr("refs")),
     ].join("");
   }
 
@@ -692,8 +777,17 @@
       const el = document.getElementById(link.dataset.anchor);
       if (el && el.getBoundingClientRect().top <= 90) current = link;
     });
-    if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2 && window.scrollY > 0) {
-      current = links[links.length - 1];
+    // Short sections at the bottom can share the same scroll position.
+    // Honor the clicked anchor until the reader scrolls away.
+    if (chosenAnchor && Math.abs(window.scrollY - chosenAnchor.y) < 2) {
+      current = links.find((link) => link.dataset.anchor === chosenAnchor.id) || current;
+    } else {
+      chosenAnchor = null;
+      if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2 && window.scrollY > 0) {
+        const refs = document.getElementById("sec-refs");
+        const showRefs = refs && (refs.querySelector("details[open]") || refs.getBoundingClientRect().top < window.innerHeight / 2);
+        current = links.find((link) => link.dataset.anchor === (showRefs ? "sec-refs" : "sec-outputs")) || current;
+      }
     }
     links.forEach((link) => {
       link.classList.toggle("active", link === current);
@@ -732,10 +826,12 @@
 
   function overviewCard() {
     if (!(data.title || data.summary)) return "";
-    return `<section class="overview card"><p class="meta">${esc(tr("overview"))}</p>${data.title ? `<h2>${esc(data.title)}</h2>` : ""}${data.summary ? `<p class="prose">${esc(data.summary)}</p>` : ""}<p class="stats">${statLine(data.range, (data.files || []).length, data.added, data.deleted)}</p></section>`;
+    const stats = data.shared ? "" : `<p class="stats">${statLine(data.range, (data.files || []).length, data.added, data.deleted)}</p>`;
+    return `<section class="overview card"><p class="meta">${esc(tr("overview"))}</p>${data.title ? `<h2>${esc(data.title)}</h2>` : ""}${data.summary ? `<p class="prose">${esc(data.summary)}</p>` : ""}${stats}</section>`;
   }
 
   function references(commitsHTML) {
+    if (data.shared) return "";
     return `<div id="sec-refs">${commitsHTML || ""}${fileIndex()}</div>`;
   }
 
@@ -829,12 +925,14 @@
       : "";
     main.innerHTML = `<div class="doc">${[
       head,
-      `<section class="pillar" id="sec-why"><h2>${esc(tr("why"))}</h2>${theme.why ? `<p class="prose">${esc(theme.why)}</p>` : `<p class="empty">${esc(tr("emptyWhy"))}</p>`}${tickets ? `<h3>${esc(tr("tickets"))}</h3><div class="timeline">${tickets}</div>` : ""}</section>`,
+      `<section class="pillar" id="sec-why"><h2>${esc(tr("why"))}</h2>${theme.why ? `<p class="prose">${esc(theme.why)}</p>` : `<p class="empty">${esc(tr("emptyWhy"))}</p>`}${theme.why_source ? `<p class="meta">${esc(tr(theme.why_source))}</p>` : ""}${tickets ? `<h3>${esc(tr("tickets"))}</h3><div class="timeline">${tickets}</div>` : ""}</section>`,
       `<section class="pillar" id="sec-idea">
         <h2>${esc(tr("idea"))}</h2>
         ${plainIdeaBlock(theme)}
-        ${theme.core_idea ? `<p class="prose">${esc(theme.core_idea)}</p>` : !theme.plain_idea && !theme.causal_flow ? `<p class="empty">${esc(tr("emptyIdea"))}</p>` : ""}
+        ${theme.core_idea ? `<p class="prose">${esc(theme.core_idea)}</p>` : !theme.plain_idea && !theme.causal_flow && !theme.decisions?.length ? `<p class="empty">${esc(tr("emptyIdea"))}</p>` : ""}
+        ${theme.idea_source ? `<p class="meta">${esc(tr(theme.idea_source))}</p>` : ""}
         ${causalFlowBlock(theme)}
+        ${decisionBlock(theme)}
         ${bullets ? `<ul class="bullets">${bullets}</ul>` : ""}
         ${contract ? `<div class="chips">${contract}</div>` : ""}
         ${stops ? `<h3>${esc(tr("tour"))}</h3><div class="stops">${stops}</div>` : ""}
@@ -843,6 +941,7 @@
       `<section class="pillar" id="sec-outputs">
         <h2>${esc(tr("outputs"))}</h2>
         ${produced ? `<ul class="bullets">${produced}</ul>` : ""}
+        ${exampleBlock(theme)}
         ${fileList}
         <h3>${esc(tr("reliable"))}</h3>
         ${summary ? `<p class="prose">${esc(summary)}</p>` : ""}
@@ -892,7 +991,11 @@
       const anchor = event.target.closest("[data-anchor]");
       if (anchor) {
         const target = document.getElementById(anchor.dataset.anchor);
-        if (target) target.scrollIntoView({ block: "start" });
+        if (target) {
+          target.scrollIntoView({ block: "start" });
+          chosenAnchor = { id: anchor.dataset.anchor, y: window.scrollY };
+          markTOC();
+        }
         return;
       }
       const pathButton = event.target.closest("[data-path]");
@@ -912,7 +1015,19 @@
       if (!button) return;
       openTarget(button);
     };
-    document.getElementById("close").onclick = () => document.getElementById("drawer").close();
+    const drawer = document.getElementById("drawer");
+    document.getElementById("close").onclick = () => drawer.close();
+    if (!("closedBy" in drawer)) {
+      // Backdrop clicks target the dialog itself, just like its empty space.
+      // Require the press to start outside too, so dragging out to select code is safe.
+      const onBackdrop = (event) => event.target === drawer && event.clientX < drawer.getBoundingClientRect().left;
+      let pressedOutside = false;
+      drawer.onpointerdown = (event) => { pressedOutside = onBackdrop(event); };
+      drawer.onclick = (event) => {
+        if (pressedOutside && onBackdrop(event)) drawer.close();
+        pressedOutside = false;
+      };
+    }
     document.getElementById("prev").onclick = () => openAt(sequence, seqAt - 1);
     document.getElementById("next").onclick = () => openAt(sequence, seqAt + 1);
     window.addEventListener("scroll", markTOC, { passive: true });

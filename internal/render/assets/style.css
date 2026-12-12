@@ -196,6 +196,30 @@ code, pre, .stats, .diff-head, .ord { font-family: var(--mono); }
 ul.bullets { margin: 6px 0; padding-left: 19px; }
 li + li { margin-top: 3px; }
 .empty { padding: 8px 0; font-size: 13px; }
+.decision + .decision { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.decision .prose { margin-top: 4px; }
+.tradeoff { color: var(--muted); margin-top: 4px; font-size: 13px; }
+.tradeoff span { font-weight: 600; margin-right: 6px; }
+.story-link {
+  color: var(--accent);
+  font: 500 12px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: 2px 5px;
+  white-space: nowrap;
+}
+.story-link:hover:enabled { background: #e3eeea; }
+.examples {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+.examples th, .examples td { padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.examples thead { background: var(--wash); font-size: 12px; color: var(--muted); }
+.examples th { font-weight: 550; }
+.examples .story-link { display: block; margin: 2px 0 -2px -5px; }
+.case-value { white-space: pre-wrap; }
+.case-label { display: none; }
 
 /* Only linked steps are interactive. */
 .causal-flow {
@@ -343,6 +367,12 @@ pre.diff .target.del { background: #ffd9d5; }
   .drawer-bar { padding-inline: 12px; flex-wrap: wrap; }
 }
 @media (max-width: 640px) {
+  .examples thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .examples, .examples tbody, .examples tr { display: block; }
+  .examples tr { padding: 8px 0; border-block-start: 1px solid var(--line); }
+  .examples td, .examples th { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 4px; border: none; padding: 3px 0; }
+  .case-label { display: inline; color: var(--muted); font-size: 12px; font-weight: 500; }
+  .examples .story-link { display: inline-block; margin: 0 0 0 3px; }
   :root { --bar: 78px; }
   h1 { font-size: 21px; }
   .masthead { flex-wrap: wrap; padding: 5px 10px 5px 0; }

@@ -1,0 +1,16 @@
+[
+  {
+    "path": "api/preview.go",
+    "status": "M",
+    "added": 6,
+    "deleted": 1,
+    "diff": "diff --git a/api/preview.go b/api/preview.go\nindex a76d850b40c96e88e6dd6a6e22cc935d275c5d64..c212f615b059474ddea6240048d0b21b9c293f51 100644\n--- a/api/preview.go\n+++ b/api/preview.go\n@@ -9,6 +9,11 @@ func Routes() http.Handler {\n }\n \n func Preview(w http.ResponseWriter, r *http.Request) {\n-\turl := previews.Latest()\n+\tid := r.PathValue(\"id\")\n+\turl, ok := previews.ByID(id)\n+\tif !ok {\n+\t\thttp.NotFound(w, r)\n+\t\treturn\n+\t}\n \thttp.Redirect(w, r, url, http.StatusFound)\n }\n"
+  },
+  {
+    "path": "api/preview_test.go",
+    "status": "A",
+    "added": 31,
+    "deleted": 0,
+    "diff": "diff --git a/api/preview_test.go b/api/preview_test.go\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..c93e5dff27004ae2634ca877f1d1aabca593afbd\n--- /dev/null\n+++ b/api/preview_test.go\n@@ -0,0 +1,31 @@\n+package api\n+\n+import (\n+\t\"net/http\"\n+\t\"net/http/httptest\"\n+\t\"testing\"\n+)\n+\n+func TestCardPreviews(t *testing.T) {\n+\tfor _, tc := range []struct {\n+\t\tid       string\n+\t\tstatus   int\n+\t\tlocation string\n+\t}{\n+\t\t{\"forest\", http.StatusFound, \"/images/forest.webp\"},\n+\t\t{\"ocean\", http.StatusFound, \"/images/ocean.webp\"},\n+\t\t{\"missing\", http.StatusNotFound, \"\"},\n+\t} {\n+\t\tt.Run(tc.id, func(t *testing.T) {\n+\t\t\treq := httptest.NewRequest(\"GET\", \"/previews/\"+tc.id, nil)\n+\t\t\tres := httptest.NewRecorder()\n+\t\t\tRoutes().ServeHTTP(res, req)\n+\t\t\tif res.Code != tc.status {\n+\t\t\t\tt.Errorf(\"got %d, want %d\", res.Code, tc.status)\n+\t\t\t}\n+\t\t\tif got := res.Header().Get(\"Location\"); got != tc.location {\n+\t\t\t\tt.Errorf(\"got %q, want %q\", got, tc.location)\n+\t\t\t}\n+\t\t})\n+\t}\n+}\n"
+  }
+]

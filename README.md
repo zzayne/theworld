@@ -4,9 +4,15 @@
 
 **The World** turns a Git change into a single offline HTML walkthrough. It helps teams pay down **cognitive debt** after an AI coding session. Anyone can see why the change was needed, follow the implementation, and check what was tested.
 
-## A walkthrough in three screenshots
+## Try a walkthrough
 
-**Why did two cards show the same photo?** In the `card-gallery` demo, uploading an ocean photo also changed the preview on the Forest card. The diagram follows the same request before and after the fix.
+Run the built-in example from the source checkout with Go 1.24 or newer. Once [installed](#install), `theworld demo --open` works in any directory. The example is bundled with the CLI and reads no repository or local sessions. Omit `--open` to print the path to the offline HTML.
+
+```sh
+go run ./cmd/theworld demo --open
+```
+
+**Why did two cards show the same photo?** In the synthetic `card-gallery` demo, uploading an ocean photo also changed the preview on the Forest card. Follow the same request through the diagram, inspect the handler, then see why a missing card returns 404.
 
 ![The World walkthrough showing how the Forest card went from displaying the latest upload to fetching its own image by ID](docs/assets/workbench-en.png)
 
@@ -22,7 +28,7 @@ Select **View code** under **Before** to find the removed `Latest()` call. Open 
 <details>
 <summary><strong>Check the test results and see what remains untested</strong></summary>
 
-Two cases failed before the fix. All three passed afterward. The tests checked HTTP redirects and the 404 response. Loading the actual images in a browser remains untested.
+Compare the same inputs across both versions. Forest now redirects to its own image, Ocean stays unchanged, and an unknown ID returns 404. Select **View test** to inspect the assertions. Two cases failed before the fix and all three passed afterward. Loading the images in a browser remains untested.
 
 ![Outputs and reliability section listing the changed files, passing go test and go vet commands, and the limits of the HTTP tests](docs/assets/verification-en.png)
 
@@ -32,13 +38,13 @@ Two cases failed before the fix. All three passed afterward. The tests checked H
 
 1. [Install the CLI and skill](#install) for your coding agent.
 2. After making a change, ask your agent **“Create a walkthrough of this change with theworld.”**
-3. Open the resulting HTML file in your browser or send it to a teammate. The file includes the explanation, diffs, and recorded checks.
+3. Open the HTML file locally. Before sending it to a teammate, [preview the selected changes](#share-a-walkthrough). A full walkthrough can include every changed file, session text and command output.
 
 The **skill** helps your agent gather context from the session, tickets, and project docs and write a compact `guide.json`. The **CLI** uses only the Go standard library to collect Git and local session facts and render the walkthrough. It runs without a server, model, or ticket client of its own. Code review and approval stay with your team.
 
-## Link a diagram to the code
+## From a design choice to a test
 
-Give a tour stop a unique `id` within its theme. Set a diagram step's `stop_id` to that ID. This excerpt from a `guide.json` theme links both sides of the fix to the same function.
+Use `decisions` to explain a constraint, the choice it led to, and its cost. Use `examples` to show what happens for a real input. Give each code stop a unique `id` within its theme. A `stop_id` lets readers jump from the explanation to the implementation or test. This is part of the [English demo guide](internal/demo/en.json).
 
 ```json
 {
@@ -46,18 +52,25 @@ Give a tour stop a unique `id` within its theme. Set a diagram step's `stop_id` 
     "before": [{"label": "Fetch latest upload", "kind": "issue", "stop_id": "lookup"}],
     "after": [{"label": "Look up the card by ID", "kind": "fix", "stop_id": "lookup"}]
   },
+  "decisions": [
+    {"choice": "Return 404 for a missing card", "reason": "A fallback photo would make a broken link look valid.", "tradeoff": "Callers must handle a missing preview.", "stop_id": "lookup"}
+  ],
+  "examples": [
+    {"input": "GET /previews/missing", "before": "302 → /images/ocean.webp", "after": "404, no redirect", "stop_id": "test"}
+  ],
   "tour_stops": [
-    {"id": "lookup", "title": "Find the card preview", "file": "api/preview.go", "symbol": "Preview"}
+    {"id": "lookup", "title": "Find the card preview", "file": "api/preview.go", "symbol": "Preview"},
+    {"id": "test", "title": "Check missing cards", "role": "test", "file": "api/preview_test.go", "symbol": "TestCardPreviews"}
   ]
 }
 ```
 
-You can reorder stops without breaking links. The viewer uses `symbol` to locate the change. If it finds no unique match, it shows the full diff with a note. Missing or duplicate references and files without a readable patch produce a CLI warning and leave the step as plain text. Both fields are optional. Older guides still work.
+The viewer uses `symbol` to locate the change, falling back to the file diff with a note if a match is ambiguous. Unknown or duplicate stop IDs and missing patches produce CLI warnings and leave the explanation readable. The diagram, decisions, examples and stop links are optional. A test link shows how a behavior is checked. Recorded results appear separately under **Verification**.
 
 ## Reading a walkthrough
 
 - **Navigate.** Use the outline for one theme. For multiple themes, press `/` to search by theme, ticket, file, or symbol. The sidebar starts collapsed on narrow screens. Toggle it from the top left.
-- **Inspect code.** Move between stops with the arrow keys or `[` and `]`. Press `Esc` to close the diff. The full file index also includes unassigned changes.
+- **Inspect code.** Move between stops with the arrow keys or `[` and `]`. Click the page to the left of the drawer, press `Esc`, or select **Close** to return to your reading position. The full file index also includes unassigned changes.
 - **Check the evidence.** Outputs & reliability lists changed files, recorded checks, and gaps in coverage. Expand session history or Git commits when you need more context.
 
 When writing a guide, use `summary` for the cause and fix, `plain_idea` for a one-sentence explanation, and `core_idea` for the mechanism and its scope. Reserve `reliability` for actual checks and known limitations. See the [theworld skill](skills/theworld/SKILL.md) for a complete `guide.json` example.
@@ -132,17 +145,32 @@ theworld render --since today --out -
 ```
 
 - `--check` requires a guide with a `snapshot_id`. It checks the snapshot, file and commit references, theme matches, and diagram links. Warnings cause a nonzero exit. It writes no HTML and cannot be combined with `--out` or `--open`.
-- No `--out`: writes `theworld-<repo>-<timestamp>.html` in the system temp directory and prints its absolute path (never polluting your working tree).
+- Without `--out` the CLI creates a unique, private HTML file in the system temporary directory and prints its absolute path.
 - `--out <path>`: writes to the chosen file and prints its absolute path.
 - `--out -`: writes HTML to stdout (cannot be combined with `--open`).
 - `--open`: opens the generated file in the default browser.
 - `--lang zh` / `--lang en`: overrides UI language (defaults to the guide's `language`, then English).
+
+`--check` also points out where the guide leaves the original need, rationale, outcomes or verification unstated. These notes are advisory. Add only what you can support. Automatically filled explanations show whether they came from Git or a session.
 
 With a `snapshot_id`, every render checks the snapshot before writing HTML. If it differs, confirm the scope flags, collect again, and review the guide against the new changes before updating the ID. A clean working tree stays empty. Without an ID or scope flags, a clean tree still falls back to `today` and then the last `20` commits. The CLI prints the chosen fallback range to stderr.
 
 Tour stops show the theme diff, while the full file index shows the entire range. If several themes share a file, use `key` or `commits` in your guide to identify the theme. Ties fall back to the range diff. Normal rendering reports reference warnings on stderr.
 
 Each check shows its source. Automatic collection counts only recognized standalone checks and labels missing outcomes as **Unknown**. Review session text, command output, and code before sharing the page.
+
+## Share a walkthrough
+
+Write a guide with a `snapshot_id` and list the files the reader needs in each theme's `tour_stops`. Preview the export, review the text and patches, then generate the file using the same scope.
+
+```sh
+theworld render --since today --in /tmp/guide.json --share --check
+theworld render --since today --in /tmp/guide.json --share
+```
+
+The preview lists each selected file and marks untracked files. The export includes authored explanations, examples, verification summaries, caveats and **the entire patch for each selected file in the theme**. A symbol only controls highlighting. Check the surrounding lines and narrative for private data.
+
+The export skips session discovery and omits raw commands and output, ticket records, commit history, branch and repository names, and the full file index. A theme's `files` list alone cannot add a patch. Any unresolved reference or ambiguous theme stops the export. Use `key` or `commits` to disambiguate a file shared by multiple themes.
 
 ## Development
 

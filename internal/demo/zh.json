@@ -1,0 +1,109 @@
+{
+  "language": "zh",
+  "title": "为什么两张卡片显示了同一张预览图？",
+  "summary": "预览接口一直返回最近上传的图片。现在接口按网址里的卡片 ID 查图，找不到就返回 404。",
+  "themes": [
+    {
+      "title": "为什么两张卡片显示了同一张预览图？",
+      "why": "先上传一张森林照，再上传一张海洋照。把两张卡片并排打开，看到的却都是海洋。回到图库里，森林照还在。",
+      "plain_idea": "上传顺序会变，卡片 ID 不会，用它查图才能让旧链接一直指向自己的照片。",
+      "core_idea": "浏览器请求预览时，先收到一个跳转地址，再去加载图片。两次请求带的 ID 不同，服务器发回的地址却相同，问题出在选择跳转地址这一步。\n\n路由已经读到了 ID，图库也支持按 ID 查询，直接在预览接口里把两者接起来就能保留现有链接。",
+      "causal_flow": {
+        "before": [
+          {
+            "label": "打开森林卡片"
+          },
+          {
+            "label": "取最近上传的图片",
+            "kind": "issue",
+            "stop_id": "lookup"
+          },
+          {
+            "label": "显示海洋照",
+            "kind": "issue"
+          }
+        ],
+        "after": [
+          {
+            "label": "打开森林卡片"
+          },
+          {
+            "label": "按卡片 ID 查图",
+            "kind": "fix",
+            "stop_id": "lookup"
+          },
+          {
+            "label": "显示森林照",
+            "kind": "fix",
+            "stop_id": "test"
+          }
+        ]
+      },
+      "decisions": [
+        {
+          "choice": "找不到卡片时返回 404",
+          "reason": "用最新照片兜底会让失效的链接看起来仍然可用。返回 404 后，调用方就能区分卡片缺失和正常跳转。",
+          "tradeoff": "调用方需要处理预览不可用的情况。这次改动只覆盖接口，尚未验证页面会怎样展示。",
+          "stop_id": "lookup"
+        }
+      ],
+      "tour_stops": [
+        {
+          "title": "按卡片 ID 查找预览图",
+          "file": "api/preview.go",
+          "role": "contract",
+          "symbol": "Preview",
+          "summary": "Preview 从路由里读取卡片 ID。图库里找不到对应的图片时，接口直接返回 404，避免跳转到其他卡片的图片。",
+          "id": "lookup"
+        },
+        {
+          "title": "验证两张卡片和一个无效 ID",
+          "file": "api/preview_test.go",
+          "role": "test",
+          "symbol": "TestCardPreviews",
+          "summary": "TestCardPreviews 逐一核对两张卡片的跳转地址，再确认无效 ID 返回 404 且没有跳转地址。",
+          "id": "test"
+        }
+      ],
+      "outputs": [
+        "原来的两个卡片链接现在分别跳转到各自的图片，缺失的卡片不会再显示其他图片。"
+      ],
+      "examples": [
+        {
+          "input": "GET /previews/forest",
+          "before": "302 → /images/ocean.webp",
+          "after": "302 → /images/forest.webp",
+          "stop_id": "test"
+        },
+        {
+          "input": "GET /previews/ocean",
+          "before": "302 → /images/ocean.webp",
+          "after": "302 → /images/ocean.webp",
+          "stop_id": "test"
+        },
+        {
+          "input": "GET /previews/missing",
+          "before": "302 → /images/ocean.webp",
+          "after": "404，无跳转",
+          "stop_id": "test"
+        }
+      ],
+      "reliability": {
+        "summary": "修复前，森林卡片和无效 ID 这两个用例都失败了。改成按 ID 查图后，三个用例全部通过。",
+        "caveats": [
+          "测试只检查 HTTP 响应，未在浏览器中加载实际图片。"
+        ],
+        "checks": [
+          {
+            "command": "go test -count=1 ./api",
+            "status": "passed"
+          },
+          {
+            "command": "go vet ./api",
+            "status": "passed"
+          }
+        ]
+      }
+    }
+  ]
+}

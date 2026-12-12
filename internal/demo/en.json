@@ -1,0 +1,109 @@
+{
+  "language": "en",
+  "title": "Why two cards showed the same preview",
+  "summary": "Every request returned the latest upload. The preview handler now looks up the card ID in the URL and returns 404 for unknown cards.",
+  "themes": [
+    {
+      "title": "Why two cards showed the same preview",
+      "why": "Upload a forest photo, then an ocean photo. Open the two cards side by side and both show the ocean. The forest photo is still in the catalog.",
+      "plain_idea": "The latest upload keeps changing, so the preview needs a stable lookup key that each link already carries.",
+      "core_idea": "The browser first requests a preview, then follows a redirect to load the image. Forest and Ocean sent different IDs but received the same redirect. That narrowed the bug to the code that chooses the destination.\n\nThe router already captures the card ID and the catalog can look up an image by ID. Connecting them in the handler preserves existing links.",
+      "causal_flow": {
+        "before": [
+          {
+            "label": "Open Forest"
+          },
+          {
+            "label": "Fetch latest upload",
+            "kind": "issue",
+            "stop_id": "lookup"
+          },
+          {
+            "label": "Show Ocean",
+            "kind": "issue"
+          }
+        ],
+        "after": [
+          {
+            "label": "Open Forest"
+          },
+          {
+            "label": "Look up Forest by ID",
+            "kind": "fix",
+            "stop_id": "lookup"
+          },
+          {
+            "label": "Show Forest",
+            "kind": "fix",
+            "stop_id": "test"
+          }
+        ]
+      },
+      "decisions": [
+        {
+          "choice": "Return 404 for a missing card",
+          "reason": "Falling back to the newest photo would make a broken link look valid. A 404 lets callers distinguish a missing card from a successful redirect.",
+          "tradeoff": "Callers have to handle an unavailable preview. The tests cover the HTTP response only.",
+          "stop_id": "lookup"
+        }
+      ],
+      "tour_stops": [
+        {
+          "title": "Look up the requested card",
+          "file": "api/preview.go",
+          "role": "contract",
+          "symbol": "Preview",
+          "summary": "Preview reads the ID from the route and redirects to the matching image. If the ID is missing from the catalog, it returns 404.",
+          "id": "lookup"
+        },
+        {
+          "title": "Test both cards and a missing ID",
+          "file": "api/preview_test.go",
+          "role": "test",
+          "symbol": "TestCardPreviews",
+          "summary": "TestCardPreviews checks the redirect for each card and verifies that a missing ID returns 404 without a redirect.",
+          "id": "test"
+        }
+      ],
+      "outputs": [
+        "The two existing card links redirect to their own images. Missing cards no longer show an unrelated image."
+      ],
+      "examples": [
+        {
+          "input": "GET /previews/forest",
+          "before": "302 → /images/ocean.webp",
+          "after": "302 → /images/forest.webp",
+          "stop_id": "test"
+        },
+        {
+          "input": "GET /previews/ocean",
+          "before": "302 → /images/ocean.webp",
+          "after": "302 → /images/ocean.webp",
+          "stop_id": "test"
+        },
+        {
+          "input": "GET /previews/missing",
+          "before": "302 → /images/ocean.webp",
+          "after": "404, no redirect",
+          "stop_id": "test"
+        }
+      ],
+      "reliability": {
+        "summary": "Before the fix, the Forest and missing-card cases failed. All three cases passed after the handler started using the requested ID.",
+        "caveats": [
+          "The tests check HTTP responses. They do not load the images in a browser."
+        ],
+        "checks": [
+          {
+            "command": "go test -count=1 ./api",
+            "status": "passed"
+          },
+          {
+            "command": "go vet ./api",
+            "status": "passed"
+          }
+        ]
+      }
+    }
+  ]
+}

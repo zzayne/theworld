@@ -16,6 +16,16 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Verify the walkthrough and release version
+        run: |
+          make check
+          npm --prefix npm test
+          version=$(node -p 'require("./npm/package.json").version')
+          test "$(bin/theworld version)" = "theworld $version"
+          test "$GITHUB_REF_NAME" = "v$version"
       - name: Build release archives
         run: |
           mkdir -p dist
@@ -59,6 +69,8 @@ jobs:
           cp LICENSE npm/
           sed -e "s|](docs/assets/|](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/docs/assets/|g" \
               -e "s|](skills/|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/skills/|g" \
+              -e "s|](internal/demo/|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/internal/demo/|g" \
+              -e "s|](LICENSE)|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/LICENSE)|g" \
               -e "s|](README.zh-CN.md)|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.zh-CN.md)|g" \
               README.md > npm/README.md
       - name: Publish npm wrapper

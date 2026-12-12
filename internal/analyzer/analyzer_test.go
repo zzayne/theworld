@@ -81,6 +81,9 @@ func TestCollectPillarsCarryTestFilesAndRunLogs(t *testing.T) {
 		t.Fatal(err, p.Themes)
 	}
 	theme := p.Themes[0]
+	if theme.WhySource != "session" || theme.IdeaSource != "session" {
+		t.Fatalf("missing narrative sources: %+v", theme)
+	}
 	if theme.Why != "Add A" || theme.CoreIdea != "A is the entry point" || theme.Input != theme.Why || theme.Approach != theme.CoreIdea {
 		t.Fatalf("narrative: %+v", theme)
 	}

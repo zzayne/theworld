@@ -55,7 +55,9 @@ type CollectTheme struct {
 	Title           string           `json:"title"`
 	TicketIDs       []string         `json:"ticket_ids"`
 	Why             string           `json:"why,omitempty"`
+	WhySource       string           `json:"why_source,omitempty"`
 	CoreIdea        string           `json:"core_idea,omitempty"`
+	IdeaSource      string           `json:"idea_source,omitempty"`
 	Outputs         []string         `json:"outputs,omitempty"`
 	TestFiles       []string         `json:"test_files,omitempty"`
 	Files           []string         `json:"files"`
@@ -159,6 +161,12 @@ func Collect(r Report, o CollectOptions) (CollectPayload, error) {
 			TourStops: t.TourStops, Turns: t.Turns, RunLogs: t.RunLogs,
 			Why: t.Requirement.Text, CoreIdea: t.Approach.Summary, Outputs: t.Outputs, TestFiles: t.TestFiles,
 			Input: t.Requirement.Text, Approach: t.Approach.Summary, ApproachBullets: t.Approach.Highlights,
+		}
+		if theme.Why != "" {
+			theme.WhySource = t.Requirement.Provenance
+		}
+		if theme.CoreIdea != "" {
+			theme.IdeaSource = t.Approach.Provenance
 		}
 		if o.File != "" {
 			theme.TourStops = filterStops(theme.TourStops, o.File)
