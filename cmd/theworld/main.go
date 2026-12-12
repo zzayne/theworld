@@ -44,7 +44,7 @@ func run(args []string) (int, error) {
 	case "sessions":
 		return inspectSessions(ctx, args[1:])
 	case "version":
-		fmt.Println("theworld 0.2.2")
+		fmt.Println("theworld 0.2.3")
 		return 0, nil
 	case "skill":
 		return skillCommand(args[1:])
@@ -104,6 +104,7 @@ func collect(ctx context.Context, args []string) (int, error) {
 		return 1, fmt.Errorf("invalid arguments")
 	}
 	o.File = *file
+	o.SkipSnapshotID = *format == "markdown"
 	snap, err := gitdiff.Read(ctx, ".", o)
 	if err != nil {
 		return 1, err
@@ -146,6 +147,7 @@ func renderHTML(ctx context.Context, args []string) (int, error) {
 	var o gitdiff.Options
 	addScope(fs, &o)
 	in := fs.String("in", "", "guide JSON file, or - for stdin")
+	check := fs.Bool("check", false, "verify the guide snapshot_id and references without writing HTML")
 	out := fs.String("out", "", "HTML path, or - for stdout")
 	lang := fs.String("lang", "", "zh or en")
 	open := fs.Bool("open", false, "open the HTML file in the default browser")
@@ -161,17 +163,28 @@ func renderHTML(ctx context.Context, args []string) (int, error) {
 	if *out == "-" && *open {
 		return 1, fmt.Errorf("--open cannot be combined with --out -")
 	}
+	if *check && (*out != "" || *open) {
+		return 1, fmt.Errorf("--check cannot be combined with --out or --open")
+	}
 	guide, err := readGuide(*in)
 	if err != nil {
 		return 1, err
 	}
-	explicit := o != (gitdiff.Options{}) && o != (gitdiff.Options{NoSessions: true})
+	pinned := guide != nil && guide.SnapshotID != ""
+	if *check && !pinned {
+		return 1, fmt.Errorf("--check requires --in with a snapshot_id from theworld collect")
+	}
+	o.SkipSnapshotID = !pinned
 	snap, err := gitdiff.Read(ctx, ".", o)
 	if err != nil {
 		return 1, err
 	}
-	if !explicit && len(snap.Files) == 0 && len(snap.Commits) == 0 {
-		for _, fallback := range []gitdiff.Options{{Since: "today", NoSessions: o.NoSessions}, {Commits: 20, NoSessions: o.NoSessions}} {
+	if pinned && guide.SnapshotID != snap.SnapshotID {
+		return 1, fmt.Errorf("guide snapshot_id does not match %q. Check the scope flags, run theworld collect again and review the guide against the updated changes", snap.Range)
+	}
+	if !pinned && !o.HasExplicitScope() && len(snap.Files) == 0 && len(snap.Commits) == 0 {
+		for _, fallback := range []gitdiff.Options{{Since: "today"}, {Commits: 20}} {
+			fallback.NoSessions, fallback.SkipSnapshotID = o.NoSessions, true
 			alt, err := gitdiff.Read(ctx, ".", fallback)
 			if err == nil && (len(alt.Commits) > 0 || len(alt.Files) > 0) {
 				snap = alt
@@ -184,6 +197,13 @@ func renderHTML(ctx context.Context, args []string) (int, error) {
 	doc := render.BuildDocument(report, guide, render.Meta{Branch: repoBranch(ctx, snap.Root), Language: *lang})
 	for _, warning := range doc.Warnings {
 		fmt.Fprintln(os.Stderr, "theworld: warning:", warning)
+	}
+	if *check {
+		if len(doc.Warnings) > 0 {
+			return 1, fmt.Errorf("guide check failed with %d warning(s)", len(doc.Warnings))
+		}
+		fmt.Fprintf(os.Stdout, "Guide checked against %s (%d files)\n", snap.Range, len(snap.Files))
+		return 0, nil
 	}
 	page, err := render.HTML(doc)
 	if err != nil {

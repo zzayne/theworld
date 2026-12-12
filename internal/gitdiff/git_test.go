@@ -39,6 +39,9 @@ func TestRealSnapshots(t *testing.T) {
 	if s := get(Options{}); len(s.Files) != 1 {
 		t.Fatal(s)
 	}
+	if staged := get(Options{Staged: true}); staged.SnapshotID == "" || len(staged.Files) != 1 {
+		t.Fatal("missing staged snapshot before the first commit")
+	}
 	run("commit", "-qm", "fixture")
 	if snap := get(Options{Commits: 5}); len(snap.Commits) != 1 || len(snap.Files) != 1 {
 		t.Fatal(snap)
@@ -46,10 +49,21 @@ func TestRealSnapshots(t *testing.T) {
 	put("a.go", "package a\nfunc Work() int {\n return 2\n}\n")
 	run("add", ".")
 	put("odd\tname", "line\n")
-	put("blob", "a\x00b")
+	prefix := "a\x00" + strings.Repeat("b", 8192)
+	put("blob", prefix+"c")
 	s := get(Options{})
 	if len(s.Files) != 3 || !s.Files[1].Binary || s.Files[0].Symbols[0] != (Symbol{"Work", "modified"}) {
 		t.Fatal(s)
+	}
+	if s.SnapshotID == "" || s.SnapshotID != get(Options{NoSessions: true}).SnapshotID {
+		t.Fatal("session discovery changed the Git snapshot")
+	}
+	if plain := get(Options{SkipSnapshotID: true}); plain.SnapshotID != "" || len(plain.Files[1].binaryDigest) != 0 {
+		t.Fatal("plain render hashed an untracked binary")
+	}
+	put("blob", prefix+"d")
+	if s.SnapshotID == get(Options{}).SnapshotID {
+		t.Fatal("missed a change beyond the untracked binary's prefix")
 	}
 	if selected := get(Options{File: "odd\tname"}); len(selected.Files) != 1 || selected.Files[0].Path != "odd\tname" {
 		t.Fatal(selected.Files)
@@ -80,14 +94,27 @@ func TestRealSnapshots(t *testing.T) {
 			t.Fatal(s)
 		}
 	}
+	before := get(Options{}).SnapshotID
 	for i := 0; i < 20; i++ {
 		run("commit", "--allow-empty", "-qm", "follow-up")
+	}
+	if before == get(Options{}).SnapshotID {
+		t.Fatal("working tree snapshot ignored a new HEAD with an identical tree")
+	}
+	if get(Options{Base: "HEAD^", Head: "HEAD"}).SnapshotID == get(Options{Base: "HEAD^^", Head: "HEAD^"}).SnapshotID {
+		t.Fatal("distinct empty commit ranges produced the same snapshot")
 	}
 	if got := get(Options{Commits: 21}).Commits; len(got) != 21 || got[20].Subject != "second" {
 		t.Fatal(got)
 	}
 	run("add", ".")
 	run("commit", "-qm", "add other files")
+	put("blob", prefix+"e")
+	tracked := get(Options{}).SnapshotID
+	put("blob", prefix+"f")
+	if tracked == get(Options{}).SnapshotID {
+		t.Fatal("missed a tracked binary change")
+	}
 	selected := get(Options{Commit: "HEAD", File: "odd\tname"})
 	if len(selected.Commits[0].Files) != 2 || len(selected.Files) != 1 || selected.Files[0].Path != "odd\tname" {
 		t.Fatalf("unexpected scope: %+v", selected)

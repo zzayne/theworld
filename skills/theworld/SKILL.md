@@ -28,6 +28,8 @@ The JSON lists files, symbols, line counts, layers, commits, contract changes, d
 
 Keep the original scope when adding `--file`, for example `theworld collect --commits 5 --file README.md`. To skip local session discovery, pass `--no-sessions` to both `collect` and `render`. Check that the matched session really describes the task before quoting its prompt or results.
 
+Save the top-level `snapshot_id` from the full JSON collection. Copy it verbatim into the top level of your guide. A `--file` lookup is only for inspection and has no snapshot ID. Write the collection, guide, and HTML outside the working tree so they cannot change the snapshot. If the working tree is empty and you meant to explain recent commits, collect again with an explicit range.
+
 ## 2. Gather real context beyond the diff
 
 Before drafting `guide.json`, actively pull context from every source available in your environment instead of guessing from code lines alone:
@@ -82,22 +84,26 @@ Example contrast (Chinese):
 
 ## 4. Write guide.json and render
 
-Synthesize the gathered context (session + tickets + memory/docs) together with the collected Git facts into a compact `guide.json`. Record the three-part narrative and `tour_stops` only. The CLI hydrates every unified diff from Git.
+Synthesize the gathered context and Git facts into a compact `guide.json`. Include the collected `snapshot_id`, the three-part narrative and `tour_stops`. The CLI hydrates every unified diff from Git.
 
 ```sh
+theworld render --since today --in /tmp/guide.json --check
 theworld render --since today --in /tmp/guide.json --open
 ```
 
-Reuse the same scope flags you passed to `collect`. `--in -` reads the guide from stdin. The command prints the HTML path. Give the user that path and a one-sentence summary of the tour.
+Reuse the same scope flags you passed to `collect`. Run `--check` first to verify the snapshot and catch reference warnings without writing HTML. If the ID differs, confirm the scope flags, collect again and review the changed evidence, narrative, checks and links before updating the ID. Never drop or replace the ID just to pass validation. A matching ID covers Git changes only. Verify session evidence separately.
+
+`--in -` reads the guide from stdin. Normal rendering prints the HTML path. Give the user that path and a one-sentence summary of the tour.
 
 With no `--out`, the file is created in the system temp directory. `--out <path>` writes there. `--out -` writes HTML to stdout and cannot be combined with `--open`.
 
 ## guide.json
 
-Make sure `"language"` matches the language you write the guide text in (`"zh"` or `"en"`).
+Make sure `"language"` matches the language you write the guide text in (`"zh"` or `"en"`). Replace the `snapshot_id` placeholder with the actual value from `collect`.
 
 ```json
 {
+  "snapshot_id": "<copy from the full collect JSON>",
   "title": "Prevent duplicate charges on payment webhook retries",
   "summary": "Synchronous receipt emails pushed payment webhooks past the gateway's 3-second timeout and triggered retries that billed users twice; we added payment-ID deduplication at the webhook entry point and moved emails to a background queue.",
   "language": "en",

@@ -128,11 +128,87 @@ func TestCommitFlagAndVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRun(t, "collect", "--no-sessions", "--commit", strings.TrimSpace(string(hash)))
-	if !strings.Contains(string(mustRun(t, "version")), "theworld 0.2.2") {
+	if !strings.Contains(string(mustRun(t, "version")), "theworld 0.2.3") {
 		t.Fatal("version")
 	}
 	code, _, err := runOutput(t, "tour")
 	if code == 0 || err == nil {
 		t.Fatal("old command still accepted")
 	}
+}
+
+func TestGuideSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	git(t, dir, "init", "-q")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collectID := func(flags ...string) string {
+		t.Helper()
+		var payload analyzer.CollectPayload
+		if err := json.Unmarshal(mustRun(t, append([]string{"collect", "--no-sessions"}, flags...)...), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.SnapshotID
+	}
+	guide := filepath.Join(t.TempDir(), "guide.json")
+	render := []string{"render", "--no-sessions", "--in", guide}
+	reject := func(want string, flags ...string) {
+		t.Helper()
+		code, stdout, err := runOutput(t, append(render, flags...)...)
+		if code == 0 || err == nil || !strings.Contains(err.Error(), want) || len(stdout) != 0 {
+			t.Fatalf("%v: expected %q, got %d, %v, %d bytes", flags, want, code, err, len(stdout))
+		}
+	}
+
+	write("sample", "original\n")
+	git(t, dir, "add", "sample")
+	git(t, dir, "commit", "-qm", "original")
+	write(guide, `{"title":"Legacy"}`)
+	reject("snapshot_id", "--check")
+	if page := mustRun(t, append(render, "--out", "-")...); !strings.Contains(string(page), `"path":"sample"`) {
+		t.Fatal("legacy render lost clean-tree fallback")
+	}
+	clean := collectID()
+	if clean == "" {
+		t.Fatal("missing clean tree snapshot")
+	}
+	write(guide, `{"snapshot_id":"`+clean+`"}`)
+	if page := mustRun(t, append(render, "--out", "-")...); strings.Contains(string(page), `"path":"sample"`) {
+		t.Fatal("pinned clean tree unexpectedly included a commit")
+	}
+
+	write("sample", "changed1\n")
+	git(t, dir, "add", "sample")
+	id := collectID()
+	if id == clean || id != collectID("--with-diff") || collectID("--file", "sample") != "" {
+		t.Fatal("only the full change set should identify a guide, regardless of patch visibility")
+	}
+	write(guide, `{"snapshot_id":"`+id+`","themes":[{"title":"Example","tour_stops":[{"file":"sample"}]}]}`)
+	result := mustRun(t, append(render, "--check")...)
+	if !strings.Contains(string(result), "Working tree") || strings.Contains(string(result), "<!DOCTYPE") {
+		t.Fatalf("unexpected --check output: %.100s", result)
+	}
+	reject("snapshot_id", "--staged", "--check")
+	reject("--out", "--check", "--out", "-")
+	reject("--open", "--check", "--open")
+
+	out := filepath.Join(t.TempDir(), "keep.html")
+	write(out, "previous")
+	staged := collectID("--staged")
+	write("sample", "changed2\n") // Same path, status, size and line counts.
+	reject("theworld collect", "--out", out)
+	reject("snapshot_id", "--out", "-")
+	if b, err := os.ReadFile(out); err != nil || string(b) != "previous" {
+		t.Fatal("stale guide overwrote existing HTML")
+	}
+	write(guide, `{"snapshot_id":"`+staged+`"}`)
+	mustRun(t, append(render, "--staged", "--check")...)
+	write(guide, `{"snapshot_id":"`+staged+`","themes":[{"title":"Stale","tour_stops":[{"file":"gone"}],"causal_flow":{"after":[{"label":"Step","stop_id":"unknown"}]}}]}`)
+	reject("2 warning", "--staged", "--check")
+	mustRun(t, append(render, "--staged", "--out", "-")...)
 }

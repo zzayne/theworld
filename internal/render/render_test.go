@@ -289,6 +289,26 @@ func TestMissingTourFileWarning(t *testing.T) {
 	}
 }
 
+func TestGuideFileAndCommitWarnings(t *testing.T) {
+	report := analyzer.Report{Snapshot: gitdiff.Snapshot{
+		Files:   []gitdiff.File{{Path: "current.go"}},
+		Commits: []gitdiff.Commit{{Hash: "abcd1234"}, {Hash: "abcd5678"}},
+	}}
+	guide := &GuideInput{Themes: []GuideTheme{{
+		Title: "Example", Files: []string{"current.go", "removed.go"},
+		Commits: []string{"abcd1", "abcd5678", "abcd", "abcd1234dead", "missing"},
+	}}}
+	doc := BuildDocument(report, guide, Meta{})
+	if len(doc.Warnings) != 4 {
+		t.Fatal(doc.Warnings)
+	}
+	for i, want := range []string{"removed.go", "ambiguous commit", "abcd1234dead", "missing"} {
+		if !strings.Contains(doc.Warnings[i], want) {
+			t.Fatalf("missing %q in %v", want, doc.Warnings)
+		}
+	}
+}
+
 func TestFlowLinksStayWithinTheme(t *testing.T) {
 	report := analyzer.Analyze(gitdiff.Snapshot{Files: []gitdiff.File{
 		{Path: "a.go", Diff: "@@ -1 +1 @@\n-old\n+new\n"},

@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -23,16 +24,28 @@ import (
 )
 
 type Options struct {
-	Commit     string `json:"commit,omitempty"`
-	Since      string `json:"since,omitempty"`
-	Until      string `json:"until,omitempty"`
-	Author     string `json:"author,omitempty"`
-	Base, Head string
-	Staged     bool
-	Commits    int
-	NoSessions bool   `json:"no_sessions,omitempty"`
-	File       string `json:"file,omitempty"`
+	Commit         string `json:"commit,omitempty"`
+	Since          string `json:"since,omitempty"`
+	Until          string `json:"until,omitempty"`
+	Author         string `json:"author,omitempty"`
+	Base, Head     string
+	Staged         bool
+	Commits        int
+	NoSessions     bool   `json:"no_sessions,omitempty"`
+	File           string `json:"file,omitempty"`
+	SkipSnapshotID bool   `json:"-"` // Plain rendering and Markdown do not need binary contents.
 }
+
+// HasExplicitScope excludes presentation, session and file lookup options.
+func (o Options) HasExplicitScope() bool {
+	return o.Commit != "" || o.hasRange()
+}
+
+func (o Options) hasRange() bool {
+	return o.Staged || o.Commits != 0 || o.Base != "" || o.Head != "" ||
+		o.Since != "" || o.Until != "" || o.Author != ""
+}
+
 type Symbol struct {
 	Name   string `json:"name"`
 	Change string `json:"change"`
@@ -43,6 +56,8 @@ type File struct {
 	Added, Deleted     int
 	Binary             bool
 	Symbols            []Symbol
+	untrackedMode      os.FileMode
+	binaryDigest       []byte
 }
 type Commit struct {
 	Hash, Subject, Author, Date, Body string
@@ -57,6 +72,8 @@ type Snapshot struct {
 	Root, Range   string
 	Branch        string `json:"-"`
 	Files         []File
+	SnapshotID    string `json:"-"`
+	base, head    string // Resolved objects used by the endpoint diff.
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -73,6 +90,10 @@ func Read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 	s, err := read(ctx, dir, o)
 	if err != nil {
 		return s, err
+	}
+	sort.Slice(s.Files, func(i, j int) bool { return s.Files[i].Path < s.Files[j].Path })
+	if o.File == "" && !o.SkipSnapshotID {
+		s.SnapshotID = snapshotID(s)
 	}
 	err = captureShared(ctx, &s)
 	return s, err
@@ -115,7 +136,7 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 	}
 	a := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
 	if o.Commit != "" {
-		if o != (Options{Commit: o.Commit, NoSessions: o.NoSessions, File: o.File}) {
+		if o.hasRange() {
 			return s, fmt.Errorf("incompatible revision options")
 		}
 		hash, err := ref(o.Commit)
@@ -138,7 +159,8 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 				return s, err
 			}
 		}
-		a = append(a, strings.TrimSpace(base), hash)
+		s.base, s.head = strings.TrimSpace(base), hash
+		a = append(a, s.base, s.head)
 		s.Files, err = readFiles(run, a, o.File)
 		if err != nil {
 			return s, err
@@ -169,19 +191,20 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 		}
 		return timeSnapshot(s, run, time.Now())
 	}
-	if working {
-		if h, e := ref("HEAD"); e == nil {
-			a = append(a, h)
-		} else {
+	if working || o.Staged {
+		if o.Staged {
+			a = append(a, "--cached")
+			s.Range = "Staged"
+		}
+		s.base, e = ref("HEAD")
+		if e != nil {
 			empty, err := run("hash-object", "-t", "tree", "--stdin")
 			if err != nil {
 				return s, err
 			}
-			a = append(a, strings.TrimSpace(empty))
+			s.base = strings.TrimSpace(empty)
 		}
-	} else if o.Staged {
-		a = append(a, "--cached")
-		s.Range = "Staged"
+		a = append(a, s.base)
 	} else {
 		if o.Commits > 0 {
 			o.Base = fmt.Sprintf("HEAD~%d", o.Commits)
@@ -210,6 +233,7 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 			base = strings.TrimSpace(base)
 			logRange = newest
 		}
+		s.base, s.head = base, newest
 		a = append(a, base, newest)
 		args := []string{"log", "--no-show-signature", "-z", "--format=%H%x00%s%x00%an%x00%aI%x00%b%x00%P"}
 		log, err := run(append(args, logRange, "--")...)
@@ -251,6 +275,7 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 			if e != nil {
 				return s, e
 			}
+			f.untrackedMode = st.Mode() & (os.ModeType | 0100)
 			if st.Mode().IsRegular() {
 				stream, e := os.Open(name)
 				if e != nil {
@@ -264,6 +289,12 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 					e = peekErr
 				} else if !f.Binary {
 					b, e = io.ReadAll(reader)
+				} else if o.File == "" && !o.SkipSnapshotID {
+					// Binary files have no patch. Stream their contents into the
+					// snapshot without copying the bytes into the report.
+					h := sha256.New()
+					_, e = io.Copy(h, reader)
+					f.binaryDigest = h.Sum(nil)
 				}
 				stream.Close()
 				if e != nil {
@@ -291,7 +322,6 @@ func read(ctx context.Context, dir string, o Options) (Snapshot, error) {
 			s.Files = append(s.Files, f)
 		}
 	}
-	sort.Slice(s.Files, func(i, j int) bool { return s.Files[i].Path < s.Files[j].Path })
 	return s, nil
 }
 
@@ -390,7 +420,7 @@ func readFiles(run gitRunner, a []string, paths ...string) ([]File, error) {
 		f := File{Path: p, Status: n[i], Binary: v[0] == "-"}
 		f.Added, _ = strconv.Atoi(v[0])
 		f.Deleted, _ = strconv.Atoi(v[1])
-		f.Diff, e = diff("--unified=3", "--", p)
+		f.Diff, e = diff("--unified=3", "--full-index", "--", p)
 		if e != nil {
 			return nil, e
 		}
@@ -540,6 +570,7 @@ func timeSnapshot(s Snapshot, run gitRunner, now time.Time) (Snapshot, error) {
 	}
 	flags := []string{"--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
 	if contiguous {
+		s.base, s.head = base, newest
 		s.Range += fmt.Sprintf(" (%d commits: %s..%s)", len(selected), base[:7], newest[:7])
 		s.Files, err = readFiles(run, append(append([]string{"diff"}, flags...), base, newest), o.File)
 		return s, err
@@ -594,7 +625,6 @@ func timeSnapshot(s Snapshot, run gitRunner, now time.Time) (Snapshot, error) {
 	for i := range s.Files {
 		s.Files[i].Symbols = Symbols(s.Files[i].Diff)
 	}
-	sort.Slice(s.Files, func(i, j int) bool { return s.Files[i].Path < s.Files[j].Path })
 	return s, nil
 }
 

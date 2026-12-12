@@ -17,10 +17,11 @@ import (
 
 // GuideInput is the compact narrative an agent writes. It never carries source diffs.
 type GuideInput struct {
-	Title    string       `json:"title,omitempty"`
-	Summary  string       `json:"summary,omitempty"`
-	Language string       `json:"language,omitempty"` // "zh" | "en"
-	Themes   []GuideTheme `json:"themes,omitempty"`
+	SnapshotID string       `json:"snapshot_id,omitempty"`
+	Title      string       `json:"title,omitempty"`
+	Summary    string       `json:"summary,omitempty"`
+	Language   string       `json:"language,omitempty"` // "zh" | "en"
+	Themes     []GuideTheme `json:"themes,omitempty"`
 }
 
 // FlowStep is one node in a before/after causal chain.
@@ -181,11 +182,7 @@ func BuildDocument(report analyzer.Report, guide *GuideInput, meta Meta) Documen
 			if tied {
 				doc.Warnings = append(doc.Warnings, fmt.Sprintf("theme %q matches multiple themes, using the range diff. Specify key or commits to narrow it down", theme.Title))
 			}
-			for i, stop := range theme.TourStops {
-				if _, ok := net[stop.File]; !ok {
-					doc.Warnings = append(doc.Warnings, fmt.Sprintf("theme %q stop %d (%q) references a file outside this range: %q", theme.Title, i+1, stop.Title, stop.File))
-				}
-			}
+			doc.Warnings = append(doc.Warnings, validateReferences(theme, matched, report.Commits, net)...)
 			view := buildTheme(theme, matched, report, net)
 			doc.Warnings = append(doc.Warnings, validateFlowLinks(view)...)
 			doc.Themes = append(doc.Themes, view)
@@ -205,6 +202,31 @@ func BuildDocument(report analyzer.Report, guide *GuideInput, meta Meta) Documen
 		}
 	}
 	return doc
+}
+
+func validateReferences(g GuideTheme, matched *analyzer.ThemeDossier, commits []gitdiff.Commit, net map[string]gitdiff.File) []string {
+	var warnings []string
+	for _, path := range g.Files {
+		if _, ok := lookup(matched, net, path); !ok {
+			warnings = append(warnings, fmt.Sprintf("theme %q references a file outside this range: %q", g.Title, path))
+		}
+	}
+	for i, stop := range g.TourStops {
+		if _, ok := lookup(matched, net, stop.File); !ok {
+			warnings = append(warnings, fmt.Sprintf("theme %q stop %d (%q) references a file outside this range: %q", g.Title, i+1, stop.Title, stop.File))
+		}
+	}
+	for _, ref := range g.Commits {
+		switch len(filterCommits(commits, []string{ref})) {
+		case 0:
+			warnings = append(warnings, fmt.Sprintf("theme %q references a commit outside this range: %q", g.Title, ref))
+		case 1:
+			// An exact hash or unique prefix selects one commit.
+		default:
+			warnings = append(warnings, fmt.Sprintf("theme %q has an ambiguous commit prefix %q. Use a longer hash", g.Title, ref))
+		}
+	}
+	return warnings
 }
 
 func buildTheme(g GuideTheme, matched *analyzer.ThemeDossier, report analyzer.Report, net map[string]gitdiff.File) ThemeView {
@@ -579,7 +601,7 @@ func commitMatch(hash, want string) bool {
 	if want == "" {
 		return false
 	}
-	return hash == want || strings.HasPrefix(hash, want) || strings.HasPrefix(want, hash)
+	return strings.HasPrefix(hash, want)
 }
 
 func matchTheme(g GuideTheme, themes []analyzer.ThemeDossier) (matched *analyzer.ThemeDossier, tied bool) {

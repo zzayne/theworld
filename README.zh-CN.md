@@ -118,9 +118,14 @@ theworld sessions
 
 ## 渲染（`render`）
 
-`render` 按同一段 Git 范围重新校验事实，并写出单个自包含 HTML 文件。用 `--in` 传入 Agent 生成的 `guide.json`；不传 `--in` 时，页面使用离线分析骨架直接渲染。
+`render` 重新读取同一段 Git 范围，生成一份独立的离线 HTML。用 `--in` 传入 Agent 编写的 `guide.json`。省略 `--in` 时，CLI 直接用离线分析结果生成页面。
+
+要确保讲解和代码对应，把完整 `collect` JSON 顶层的 `snapshot_id` 原样复制到 `guide.json` 顶层。两份文件都放在工作区外，避免被当成新增文件。用 `--file` 单独查看文件时不会返回这个字段。快照覆盖所选的 Git 范围和补丁，工作区模式还包括未跟踪文件。会话记录和 `--with-diff` 不影响快照。
 
 ```sh
+theworld collect --since today > /tmp/changes.json
+# 根据采集结果编写 /tmp/guide.json，保留顶层 snapshot_id
+theworld render --since today --in /tmp/guide.json --check
 theworld render --since today --in /tmp/guide.json --open
 theworld render --commits 5 --out tour.html
 theworld render --since today --out -
@@ -132,7 +137,11 @@ theworld render --since today --out -
 - `--open`：生成后自动用系统默认浏览器打开。
 - `--lang zh` / `--lang en`：覆盖页面界面语言（未指定时优先采用 `guide.json` 的 `language`，否则默认英文）。
 
-工作区干净且未传范围参数时，`render` 会依次尝试 `today` 和最近 `20` 个提交，并向标准错误输出实际使用的范围。代码站点展示当前主题的差异，底部完整文件索引展示整个范围的差异。多个主题共用一个文件时，可以在导览中用 `key` 或 `commits` 指定主题。如果匹配得分相同，页面使用整个范围的差异。匹配有歧义或站点文件已失效时，命令会给出提示。
+`--check` 需要带 `snapshot_id` 的导览。它核对快照、文件和提交引用、主题匹配及流程图链接。有警告时返回非零退出码。此模式不生成 HTML，不能与 `--out` 或 `--open` 同用。
+
+只要导览带有 `snapshot_id`，每次渲染都会在写入 HTML 前校验快照。若不匹配，先核对范围参数，再重新采集、复核讲解并更新 ID。空工作区会保持为空。未提供 ID 和范围参数时，工作区干净则依次尝试 `today` 和最近 `20` 个提交，并向标准错误输出实际使用的范围。
+
+代码站点展示当前主题的差异，底部完整文件索引展示整个范围的差异。多个主题共用一个文件时，可以在导览中用 `key` 或 `commits` 指定主题。如果匹配得分相同，页面使用整个范围的差异。普通渲染会在标准错误中提示引用问题。
 
 验证记录会标明来源。自动采集只计入能识别的独立检查命令，缺少明确结果的检查显示为「结果未知」。分享前请核对导览中的会话内容、命令输出和代码。
 

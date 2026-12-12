@@ -78,6 +78,7 @@ type CollectPayload struct {
 	Root          string          `json:"root"`
 	Range         string          `json:"range"`
 	Scope         CollectScope    `json:"scope"`
+	SnapshotID    string          `json:"snapshot_id,omitempty"`
 	Added         int             `json:"added"`
 	Deleted       int             `json:"deleted"`
 	Files         []CollectFile   `json:"files"`
@@ -114,6 +115,9 @@ func Collect(r Report, o CollectOptions) (CollectPayload, error) {
 		Files:   []CollectFile{},
 		Commits: []CollectCommit{},
 		Themes:  []CollectTheme{},
+	}
+	if o.File == "" {
+		p.SnapshotID = r.SnapshotID
 	}
 	if p.Repo == "." || p.Repo == "" || p.Repo == string(filepath.Separator) {
 		p.Repo = "repo"

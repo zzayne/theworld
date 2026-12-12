@@ -118,21 +118,29 @@ The payload includes the range, files, symbols, line counts, commits, API and SQ
 
 ## Render
 
-`render` reads the same Git range and writes one self-contained HTML file. Pass the agent's `guide.json` via `--in`; without `--in`, the page renders directly from the offline skeleton.
+`render` reads the same Git range and writes one self-contained HTML file. Pass the agent's `guide.json` via `--in`. Without `--in`, the CLI builds the page from the offline analysis.
+
+To keep a guide tied to the change you inspected, copy the top-level `snapshot_id` from the full `collect` JSON into the top level of `guide.json`. Keep both files outside the working tree. A single-file lookup (`--file`) omits the ID. The ID covers the Git selection and patches, including untracked files in working tree mode. Local sessions and `--with-diff` do not affect it.
 
 ```sh
+theworld collect --since today > /tmp/changes.json
+# Write /tmp/guide.json using the collected facts and snapshot_id.
+theworld render --since today --in /tmp/guide.json --check
 theworld render --since today --in /tmp/guide.json --open
 theworld render --commits 5 --out tour.html
 theworld render --since today --out -
 ```
 
+- `--check` requires a guide with a `snapshot_id`. It checks the snapshot, file and commit references, theme matches, and diagram links. Warnings cause a nonzero exit. It writes no HTML and cannot be combined with `--out` or `--open`.
 - No `--out`: writes `theworld-<repo>-<timestamp>.html` in the system temp directory and prints its absolute path (never polluting your working tree).
 - `--out <path>`: writes to the chosen file and prints its absolute path.
 - `--out -`: writes HTML to stdout (cannot be combined with `--open`).
 - `--open`: opens the generated file in the default browser.
 - `--lang zh` / `--lang en`: overrides UI language (defaults to the guide's `language`, then English).
 
-On a clean working tree with no scope flags, `render` tries `today` and then the last `20` commits. It prints the chosen fallback range to stderr. Tour stops show the theme diff, while the full file index shows the entire range. If several themes share a file, use `key` or `commits` in your guide to identify the theme. Ties fall back to the range diff. The CLI warns about ambiguous matches and stops outside the range.
+With a `snapshot_id`, every render checks the snapshot before writing HTML. If it differs, confirm the scope flags, collect again, and review the guide against the new changes before updating the ID. A clean working tree stays empty. Without an ID or scope flags, a clean tree still falls back to `today` and then the last `20` commits. The CLI prints the chosen fallback range to stderr.
+
+Tour stops show the theme diff, while the full file index shows the entire range. If several themes share a file, use `key` or `commits` in your guide to identify the theme. Ties fall back to the range diff. Normal rendering reports reference warnings on stderr.
 
 Each check shows its source. Automatic collection counts only recognized standalone checks and labels missing outcomes as **Unknown**. Review session text, command output, and code before sharing the page.
 
